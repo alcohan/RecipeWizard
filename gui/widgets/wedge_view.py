@@ -15,23 +15,24 @@ def recipe_photo(recipe_id):
     return name if name and thumbs.source_path(name, config.RECIPE_IMAGES_PATH) else ''
 
 
-def photo_image(filename, size):
-    '''The recipe photo as a `size`×`size` QImage with rounded corners,
-    from the shared thumbnail cache; a null QImage if it can't be read.
-    Safe off the UI thread.'''
-    square = thumbs.thumbnail_image(filename, size, config.RECIPE_IMAGES_PATH)
-    if square is None or square.isNull():
+def photo_image(filename, size, height=None, radius=None):
+    '''The recipe photo as a `size`×`height` QImage (square when height
+    is None) with rounded corners, from the shared thumbnail cache; a
+    null QImage if it can't be read. Safe off the UI thread.'''
+    height = height or size
+    src = thumbs.thumbnail_image(filename, size, config.RECIPE_IMAGES_PATH, height)
+    if src is None or src.isNull():
         return QImage()
-    out = QImage(size, size, QImage.Format_ARGB32_Premultiplied)
+    out = QImage(size, height, QImage.Format_ARGB32_Premultiplied)
     out.fill(Qt.transparent)
     painter = QPainter(out)
     painter.setRenderHint(QPainter.Antialiasing)
     painter.setRenderHint(QPainter.SmoothPixmapTransform)
     path = QPainterPath()
-    radius = max(3.0, size * 0.12)
-    path.addRoundedRect(QRectF(0, 0, size, size), radius, radius)
+    radius = radius if radius is not None else max(3.0, min(size, height) * 0.12)
+    path.addRoundedRect(QRectF(0, 0, size, height), radius, radius)
     painter.setClipPath(path)
-    painter.drawImage(QRectF(0, 0, size, size), square)
+    painter.drawImage(QRectF(0, 0, size, height), src)
     painter.end()
     return out
 
@@ -48,10 +49,11 @@ class _WedgeRenderTask(QRunnable):
     so the 28-card gallery cold load doesn't block paint events while
     decoding sprites one-by-one.'''
 
-    def __init__(self, components, size, shape=None, shape_color=None, photo=''):
+    def __init__(self, components, size, shape=None, shape_color=None, photo='', height=None):
         super().__init__()
         self.components = components
         self.size = size
+        self.height = height
         self.shape = shape
         self.shape_color = shape_color
         self.photo = photo
@@ -61,10 +63,10 @@ class _WedgeRenderTask(QRunnable):
         image = QImage()
         try:
             if self.photo:
-                image = photo_image(self.photo, self.size)
+                image = photo_image(self.photo, self.size, self.height)
             if image.isNull():
                 png = render_recipe(
-                    self.components, size=self.size,
+                    self.components, size=min(self.size, self.height or self.size),
                     shape=self.shape, shape_color=self.shape_color,
                 )
                 if png:
@@ -96,11 +98,15 @@ class WedgeView(QLabel):
 
     renderComplete = Signal()
 
-    def __init__(self, recipe_id, size=220, defer=False, parent=None):
+    def __init__(self, recipe_id, size=220, defer=False, parent=None, height=None):
         super().__init__(parent)
         self.recipe_id = recipe_id
         self._size = size
-        self.setFixedSize(size, size)
+        # With a height the frame is size×height: a photo fills it, and
+        # the (square) wedge sits centred at the smaller side.
+        self._height = height
+        self._side = min(size, height or size)
+        self.setFixedSize(size, height or size)
         self.setAlignment(Qt.AlignCenter)
         self._show_placeholder()
         if not defer:
@@ -120,12 +126,12 @@ class WedgeView(QLabel):
         (recipe edit dialog) — there's no perceived stutter for a single
         ~100ms PIL render.'''
         photo = recipe_photo(self.recipe_id)
-        image = photo_image(photo, self._size) if photo else QImage()
+        image = photo_image(photo, self._size, self._height) if photo else QImage()
         if image.isNull():
             shape, color = self._format_for_recipe()
             png = render_recipe(
                 db.get_recipe_wedge_components(self.recipe_id),
-                size=self._size, shape=shape, shape_color=color,
+                size=self._side, shape=shape, shape_color=color,
             )
             if png:
                 image.loadFromData(png)
@@ -140,7 +146,7 @@ class WedgeView(QLabel):
         # file; skip its queries.
         components = [] if photo else db.get_recipe_wedge_components(self.recipe_id)
         shape, color = (None, None) if photo else self._format_for_recipe()
-        task = _WedgeRenderTask(components, self._size, shape, color, photo)
+        task = _WedgeRenderTask(components, self._size, shape, color, photo, self._height)
         # signals object lives on the task; the connection is auto-removed if
         # this WedgeView gets destroyed before the worker emits, so a late
         # callback never lands on a deleted widget.
@@ -150,12 +156,13 @@ class WedgeView(QLabel):
     def _show_placeholder(self):
         '''Draw a quick grey circle so the card has visible content before the
         actual wedge arrives.'''
-        pixmap = QPixmap(self._size, self._size)
+        side = self._side
+        pixmap = QPixmap(side, side)
         pixmap.fill(Qt.transparent)
         painter = QPainter(pixmap)
         painter.setRenderHint(QPainter.Antialiasing)
-        margin = max(6, self._size // 30)
-        rect = QRectF(margin, margin, self._size - 2 * margin, self._size - 2 * margin)
+        margin = max(6, side // 30)
+        rect = QRectF(margin, margin, side - 2 * margin, side - 2 * margin)
         painter.setPen(QPen(QColor('#ccc'), 2))
         painter.setBrush(QColor('#f5f5f5'))
         painter.drawEllipse(rect)
@@ -168,5 +175,22 @@ class WedgeView(QLabel):
         all 28 callbacks land in quick succession.'''
         if image.isNull():
             return  # leave the placeholder visible
-        self.setPixmap(QPixmap.fromImage(image))
+        self._image = image
+        self._show_image()
         self.renderComplete.emit()
+
+    def set_display_size(self, size, height=None):
+        '''Show at a smaller (or the original) frame without re-rendering:
+        the rendered image is scaled down to fit.'''
+        if (size, height or size) == (self.width(), self.height()):
+            return
+        self.setFixedSize(size, height or size)
+        self._show_image()
+
+    def _show_image(self):
+        image = getattr(self, '_image', None)
+        if image is None:
+            return
+        if image.size() != self.size():
+            image = image.scaled(self.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        self.setPixmap(QPixmap.fromImage(image))

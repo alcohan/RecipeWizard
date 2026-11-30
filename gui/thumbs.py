@@ -33,7 +33,7 @@ def _cache_dir(size):
     return path
 
 
-def _cache_path(source, size, folder=None):
+def _cache_path(source, size, folder=None, height=None):
     st = os.stat(source)
     key = f'{os.path.basename(source)}|{st.st_size}|{int(st.st_mtime)}'
     if folder:
@@ -42,7 +42,8 @@ def _cache_path(source, size, folder=None):
         key = f'{os.path.basename(os.path.normpath(folder))}/{key}'
     digest = hashlib.sha1(key.encode('utf-8')).hexdigest()[:16]
     stem = os.path.splitext(os.path.basename(source))[0][:40]
-    return os.path.join(_cache_dir(size), f'{stem}-{digest}.png')
+    return os.path.join(_cache_dir(size if height in (None, size) else f'{size}x{height}'),
+                        f'{stem}-{digest}.png')
 
 
 def _other_folder(folder):
@@ -61,14 +62,16 @@ def source_path(filename, folder=None):
     return path if os.path.isfile(path) else None
 
 
-def thumbnail_image(filename, size, folder=None):
-    '''Square QImage of the photo cropped to fill `size`×`size`, from
-    the cache when possible. None when there's no usable photo.'''
+def thumbnail_image(filename, size, folder=None, height=None):
+    '''QImage of the photo cropped to fill `size`×`height` (square when
+    height is None), from the cache when possible. None when there's no
+    usable photo.'''
+    height = height or size
     source = source_path(filename, folder)
     if source is None:
         return None
     try:
-        cached = _cache_path(source, size, _other_folder(folder))
+        cached = _cache_path(source, size, _other_folder(folder), height)
     except OSError:
         return None
     if os.path.isfile(cached):
@@ -80,12 +83,12 @@ def thumbnail_image(filename, size, folder=None):
     image = reader.read()
     if image.isNull():
         return None
-    image = image.scaled(size, size, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
-    # Centre-crop to a square, matching the gallery's cover fit.
-    if image.width() != size or image.height() != size:
+    image = image.scaled(size, height, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+    # Centre-crop, matching the gallery's cover fit.
+    if image.width() != size or image.height() != height:
         x = (image.width() - size) // 2
-        y = (image.height() - size) // 2
-        image = image.copy(x, y, size, size)
+        y = (image.height() - height) // 2
+        image = image.copy(x, y, size, height)
     _atomic_save(image, cached)
     return image
 
@@ -113,15 +116,16 @@ class _Signals(QObject):
 
 
 class _ThumbTask(QRunnable):
-    def __init__(self, filename, size, folder=None):
+    def __init__(self, filename, size, folder=None, height=None):
         super().__init__()
         self.filename = filename
         self.size = size
         self.folder = folder
+        self.height = height
         self.signals = _Signals()
 
     def run(self):
-        self.signals.done.emit(thumbnail_image(self.filename, self.size, self.folder))
+        self.signals.done.emit(thumbnail_image(self.filename, self.size, self.folder, self.height))
 
 
 # A dedicated pool so a gallery's worth of thumbnails doesn't queue
@@ -131,14 +135,14 @@ _POOL.setMaxThreadCount(max(2, min(4, QThreadPool.globalInstance().maxThreadCoun
 _IN_FLIGHT = set()
 
 
-def load_thumbnail(filename, size, receiver, folder=None):
+def load_thumbnail(filename, size, receiver, folder=None, height=None):
     '''Start loading; `receiver(QImage)` runs on the UI thread when the
     image is ready (not at all if there's no photo). The connection
     goes away with the receiver's object, so a widget destroyed before
     the load finishes is never called.'''
     if source_path(filename, folder) is None:
         return
-    task = _ThumbTask(filename, size, folder)
+    task = _ThumbTask(filename, size, folder, height)
     # Hold the task until it delivers: once start() returns nothing else
     # references it, and if Python collects it its signals object goes
     # too, silently dropping the result.

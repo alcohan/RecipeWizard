@@ -81,7 +81,7 @@ class _ResultDelegate(QStyledItemDelegate):
         dtype = food.get('dataType', '')
         label = _TYPE_LABEL.get(dtype, dtype)
         small = QFont(option.font)
-        small.setPointSizeF(max(7.0, option.font.pointSizeF() * 0.85))
+        small.setPointSizeF(max(8.0, option.font.pointSizeF() * 0.85))
         painter.setFont(small)
         pw = text_width(small, label) + 14
         pill = QRectF(rect.right() - pw - 6, rect.center().y() - 9, pw, 18)

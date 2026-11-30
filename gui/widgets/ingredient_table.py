@@ -42,7 +42,7 @@ def tint(hex_color, amount=0.22):
 
 def _small(font):
     f = QFont(font)
-    f.setPointSizeF(max(7.0, font.pointSizeF() * 0.85))
+    f.setPointSizeF(max(8.0, font.pointSizeF() * 0.85))
     return f
 
 

@@ -97,6 +97,7 @@ class RecipeCard(QFrame):
     contextRequested = Signal(int, QPoint)
 
     WIDTH, HEIGHT = 216, 240
+    MIN_WIDTH = 176   # squeezed so a narrow gallery still gets three columns
 
     def __init__(self, row, parent=None):
         super().__init__(parent)
@@ -150,11 +151,18 @@ class RecipeCard(QFrame):
 
         self.drift_chip = QLabel('Prices changed', self)
         self.drift_chip.setAttribute(Qt.WA_TransparentForMouseEvents)
-        self.drift_chip.setStyleSheet(f'background: {_WARN_BG}; color: {_WARN_FG}; font-size: 10px;'
+        self.drift_chip.setStyleSheet(f'background: {_WARN_BG}; color: {_WARN_FG}; font-size: 11px;'
                                       ' font-weight: 600; padding: 2px 6px; border-radius: 4px;')
         self.drift_chip.adjustSize()
         self.drift_chip.move(self.WIDTH - self.drift_chip.width() - 10, 10)
         self.set_row(row)
+
+    def set_width(self, width):
+        if width == self.width():
+            return
+        self.setFixedWidth(width)
+        self.drift_chip.move(width - self.drift_chip.width() - 10, 10)
+        self._update_tooltip()
 
     def set_row(self, row):
         self.row = row
@@ -185,7 +193,7 @@ class RecipeCard(QFrame):
         name = self.row['Name'] or ''
         # The card is fixed-size, so the row is always its inner width
         # (known before the card is first laid out).
-        hidden = self.chips.hidden_texts(self.WIDTH - 24)
+        hidden = self.chips.hidden_texts(self.width() - 24)
         self.setToolTip(name + ('\n' + ', '.join(hidden) if hidden else ''))
 
     def set_selected(self, selected):
@@ -254,6 +262,7 @@ class _Group(QWidget):
 
 class RecipeGallery(QWidget):
     CARD_SPACING = 12
+    MIN_COLUMNS = 3
     SCROLLBAR_RESERVE = 24  # avoid column-count oscillation at the threshold
 
     recipeClicked = Signal(int)
@@ -272,6 +281,7 @@ class RecipeGallery(QWidget):
         self._group_by = 'format'
         self._selected_id = None
         self._current_columns = 4
+        self._card_width = RecipeCard.WIDTH
         self._order = []           # recipe ids as laid out (for keyboard / tests)
         self._format_rank = {}
         self._tag_rank = {}
@@ -339,14 +349,31 @@ class RecipeGallery(QWidget):
         QTimer.singleShot(0, self._sync_columns)
 
     def _sync_columns(self):
-        new_cols = self._columns_for_width(self.scroll.viewport().width() - 40)
+        width = self.scroll.viewport().width() - 40
+        new_cols = self._columns_for_width(width)
+        card_w = self._card_width_for(width, new_cols)
+        if card_w != self._card_width:
+            self._card_width = card_w
+            for card in self._cards.values():
+                card.set_width(card_w)
         if new_cols != self._current_columns:
             self._current_columns = new_cols
             self._relayout()
 
+    def _usable(self, width):
+        return max(RecipeCard.MIN_WIDTH, width - self.SCROLLBAR_RESERVE)
+
     def _columns_for_width(self, width):
-        usable = max(RecipeCard.WIDTH, width - self.SCROLLBAR_RESERVE)
-        return max(1, (usable + self.CARD_SPACING) // (RecipeCard.WIDTH + self.CARD_SPACING))
+        usable, gap = self._usable(width), self.CARD_SPACING
+        cols = max(1, (usable + gap) // (RecipeCard.WIDTH + gap))
+        if cols < self.MIN_COLUMNS:
+            # Squeeze the cards rather than drop below three columns.
+            cols = max(cols, min(self.MIN_COLUMNS, (usable + gap) // (RecipeCard.MIN_WIDTH + gap)))
+        return cols
+
+    def _card_width_for(self, width, cols):
+        gap = self.CARD_SPACING
+        return min(RecipeCard.WIDTH, (self._usable(width) - gap * (cols - 1)) // cols)
 
     def _groups_of(self, row):
         '''The group names a recipe shows under for the current Group by.'''
@@ -370,6 +397,7 @@ class RecipeGallery(QWidget):
         card = self._cards.get((group, rid))
         if card is None:
             card = RecipeCard(self._rows[rid], parent=self.container)
+            card.set_width(self._card_width)
             card.clicked.connect(self.recipeClicked.emit)
             card.activated.connect(self.recipeActivated.emit)
             card.contextRequested.connect(self.contextMenuRequested.emit)
