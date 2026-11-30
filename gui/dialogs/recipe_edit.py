@@ -62,13 +62,14 @@ from gui.widgets.editor_results import EditorResults
 from gui.widgets.recipe_print_view import RecipePrintView
 from gui.widgets.toolbar_controls import SegmentedSwitch
 from gui.widgets.undo_keys import pass_undo_keys
+from gui.widgets.fit import PANEL_PHOTO, PANEL_PHOTO_SMALL, content_height
+from gui.widgets.flow_layout import FlowLayout
 from gui.widgets.format_segments import FormatSegments
 from gui.widgets.template_summary import TemplateSummaryLine
 from gui.widgets.wedge_view import WedgeView, recipe_photo
 from gui.images import bring_in_photo, choose_photo, is_image_file
 
 
-WEDGE_SIZE = 200
 
 # Evergreens tokens.
 _KALE = '#082c00'
@@ -201,7 +202,7 @@ class RecipeEditWidget(QWidget):
 
         action_bar = self._build_action_bar()
         build = self._build_build_area(recipe)
-        self.wedge = WedgeView(self.recipe_id, size=WEDGE_SIZE)
+        self.wedge = WedgeView(self.recipe_id, size=PANEL_PHOTO[0], height=PANEL_PHOTO[1])
         self.results = EditorResults(self._build_photo_box())
         self.results.fullLabelRequested.connect(self._on_nutrition_label)
 
@@ -209,7 +210,7 @@ class RecipeEditWidget(QWidget):
         build_scroll.setWidget(build)
         build_scroll.setWidgetResizable(True)
         build_scroll.setFrameShape(QFrame.NoFrame)
-        results_scroll = QScrollArea()
+        results_scroll = self.results_scroll = _ResizeScroll(self._fit_photo)
         results_scroll.setWidget(self.results)
         results_scroll.setWidgetResizable(True)
         results_scroll.setFrameShape(QFrame.NoFrame)
@@ -420,6 +421,7 @@ class RecipeEditWidget(QWidget):
         name_font.setPixelSize(30)
         name_font.setBold(True)
         self.name_edit.setFont(name_font)
+        self.name_edit.setCursorPosition(0)   # a long name shows its start, not its end
         self.name_edit.setStyleSheet(
             f'QLineEdit {{ border: 0; border-bottom: 1px dashed {_FIELD_BORDER};'
             f' background: transparent; color: {_KALE}; padding: 0 0 2px; height: auto; }}'
@@ -466,39 +468,45 @@ class RecipeEditWidget(QWidget):
         fields = QHBoxLayout()
         fields.setSpacing(28)
         fields.addLayout(name_col, stretch=1)
-        fields.addLayout(_labelled('Format', self.format_segments))
         fields.addLayout(_labelled('Yield', yield_box))
         fields.addLayout(_labelled('Menu price', self.menu_price_edit))
-        for col in (fields.itemAt(i).layout() for i in range(1, 4)):
+        for col in (fields.itemAt(i).layout() for i in range(1, 3)):
             col.setAlignment(Qt.AlignBottom)
 
-        # Recipe tags (Core, Seasonal…): toggle pills, then the status
-        # chips: on the menu, used in N recipes, prices changed.
+        # Format, then recipe tags (Core, Seasonal…) as toggle pills, then
+        # the status chips: on the menu, used in N recipes, prices changed.
+        # Format sits here rather than beside the name so the name keeps
+        # its width in narrow windows.
         self._tag_pills = {}
-        self._tag_row = QHBoxLayout()
+        tags_host = QWidget()
+        self._tag_row = QHBoxLayout(tags_host)
+        self._tag_row.setContentsMargins(0, 0, 0, 0)
         self._tag_row.setSpacing(6)
         self.menu_chip = _Chip()
         self.menu_chip.clicked.connect(self.toggle_archived)
         self.used_in_chip = _Chip()
         self.used_in_chip.clicked.connect(self._show_used_in_menu)
         self.prices_chip = _Chip()
-        chips = QHBoxLayout()
-        chips.setSpacing(8)
-        chips.addLayout(self._tag_row)
+        chips_host = QWidget()
+        chips = FlowLayout(chips_host, spacing=8, center=True)   # wraps in narrow windows
+        chips.addWidget(self.format_segments)
+        format_divider = QFrame()
+        format_divider.setFixedSize(1, 18)
+        format_divider.setStyleSheet(f'background: {_BORDER};')
+        chips.addWidget(format_divider)
+        chips.addWidget(tags_host)
         self._tag_divider = QFrame()
         self._tag_divider.setFixedSize(1, 18)
         self._tag_divider.setStyleSheet(f'background: {_BORDER};')
         chips.addWidget(self._tag_divider)
-        chips.addWidget(self.menu_chip)
-        chips.addWidget(self.used_in_chip)
-        chips.addWidget(self.prices_chip)
-        chips.addStretch()
+        for chip in (self.menu_chip, self.used_in_chip, self.prices_chip):
+            chips.addWidget(chip)
 
         layout = QVBoxLayout(area)
         layout.setContentsMargins(28, 24, 28, 24)
         layout.setSpacing(16)
         layout.addLayout(fields)
-        layout.addLayout(chips)
+        layout.addWidget(chips_host)
         # Components, Cost over time or Print, one at a time.
         self.view_switch = SegmentedSwitch([('components', 'Components'), ('cost', 'Cost over time'),
                                             ('print', 'Print')])
@@ -551,6 +559,16 @@ class RecipeEditWidget(QWidget):
         col.addWidget(self.photo_links, alignment=Qt.AlignHCenter)
         self._sync_photo_links()
         return box
+
+    def _fit_photo(self):
+        '''The smaller photo when the panel is short; the panel may still
+        scroll after that.'''
+        scroll = getattr(self, 'results_scroll', None)
+        if scroll is None:
+            return
+        self.wedge.set_display_size(*PANEL_PHOTO)
+        if content_height(scroll) > scroll.viewport().height():
+            self.wedge.set_display_size(*PANEL_PHOTO_SMALL)
 
     def _sync_photo_links(self):
         link = f'color: {_ROMAINE}; text-decoration: none'
@@ -773,6 +791,7 @@ class RecipeEditWidget(QWidget):
         self.wedge.refresh()
         if hasattr(self, 'photo_links'):
             self._sync_photo_links()
+        self._fit_photo()
 
         # Sync editable fields. A field holding an edit the user hasn't
         # committed yet is left alone — otherwise typing in one field while
@@ -1226,6 +1245,18 @@ class RecipeEditDialog(QDialog):
         if not self.widget.close_requested():
             return
         super().done(result)
+
+
+class _ResizeScroll(QScrollArea):
+    '''A scroll area that calls `on_resize` whenever it changes size.'''
+
+    def __init__(self, on_resize, parent=None):
+        super().__init__(parent)
+        self._on_resize = on_resize
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._on_resize()
 
 
 class _PhotoDropBox(QWidget):

@@ -113,7 +113,7 @@ class NameDelegate(QStyledItemDelegate):
         pill_w = 0
         if pill:
             pill_font = QFont(option.font)
-            pill_font.setPointSizeF(max(7.0, option.font.pointSizeF() * 0.8))
+            pill_font.setPointSizeF(max(8.0, option.font.pointSizeF() * 0.8))
             pill_w = _text_width(pill_font, pill) + 12
         name_w = rect.right() - x - (pill_w + 8 if pill else 0) - 4
         name = elide(painter.font(), str(index.data(Qt.DisplayRole) or ''), name_w)
@@ -162,7 +162,7 @@ class QuantityDelegate(QStyledItemDelegate):
             top = rect.adjusted(0, 2, 0, -rect.height() // 2 + 2)
             painter.drawText(top, Qt.AlignRight | Qt.AlignVCenter, qty)
             small = QFont(option.font)
-            small.setPointSizeF(max(7.0, option.font.pointSizeF() * 0.8))
+            small.setPointSizeF(max(8.0, option.font.pointSizeF() * 0.8))
             painter.setFont(small)
             painter.setPen(QColor(_MUTED))
             bottom = rect.adjusted(0, rect.height() // 2 - 2, 0, -2)

@@ -14,9 +14,10 @@ class FlowLayout(QLayout):
     `freefrom_container` setup above) so the layout can grow vertically
     as rows are added.'''
 
-    def __init__(self, parent=None, spacing=6):
+    def __init__(self, parent=None, spacing=6, center=False):
         super().__init__(parent)
         self._spacing = spacing
+        self._center = center     # center items of different heights on their line
         self._items = []
         self.setContentsMargins(0, 0, 0, 0)
 
@@ -66,16 +67,29 @@ class FlowLayout(QLayout):
         x = effective.x()
         y = effective.y()
         line_height = 0
+        line = []
+
+        def place():
+            for it, pos, size in line:
+                dy = (line_height - size.height()) // 2 if self._center else 0
+                it.setGeometry(QRect(QPoint(pos, y + dy), size))
+
         for item in self._items:
+            if item.widget() is not None and item.widget().isHidden():
+                continue
             hint = item.sizeHint()
             next_x = x + hint.width() + self._spacing
             if next_x - self._spacing > effective.right() and line_height > 0:
+                if not test_only:
+                    place()
+                line = []
                 x = effective.x()
                 y += line_height + self._spacing
                 next_x = x + hint.width() + self._spacing
                 line_height = 0
-            if not test_only:
-                item.setGeometry(QRect(QPoint(x, y), hint))
+            line.append((item, x, hint))
             x = next_x
             line_height = max(line_height, hint.height())
+        if not test_only:
+            place()
         return y + line_height - rect.y() + m.bottom()

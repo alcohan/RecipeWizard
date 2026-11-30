@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 )
 
 import db
+from gui.widgets.fit import content_height
 from gui.models.ingredients_model import format_change, format_unit_price
 from gui.thumbs import load_thumbnail
 from gui.widgets.ingredient_table import tint
@@ -33,6 +34,7 @@ _BORDER = '#ebe1cd'
 _UP_FG, _UP_BG = '#8a4a00', '#fff0dc'
 _DOWN_FG, _DOWN_BG = '#24502A', '#E6EFE3'
 _PHOTO_W, _PHOTO_H = 260, 120
+_SMALL_PHOTO_H = 56   # a strip, when the panel is short
 _USAGE_PREVIEW = 3
 
 
@@ -65,6 +67,8 @@ class IngredientInspector(QScrollArea):
                            ' background: #ffffff; }')
         self._id = None
         self._show_all_usage = False
+        self._chart_wanted = False
+        self._photo_image = None
 
         host = QWidget()
         host.setObjectName('InspectorHost')
@@ -93,12 +97,14 @@ class IngredientInspector(QScrollArea):
         card.setStyleSheet(f'QFrame#CostCard {{ border: 1px solid {_BORDER}; border-radius: 8px; }}')
         self.cost_title = _eyebrow('Cost')
         self.cost_chip = QLabel('')
-        head = QHBoxLayout()
-        head.addWidget(self.cost_title)
-        head.addStretch()
-        head.addWidget(self.cost_chip)
         self.cost_value = QLabel('')
         self.cost_value.setStyleSheet(f'color: {_KALE}; font-size: 28px; font-weight: 650;')
+        # The change chip sits beside the price, so the title keeps the
+        # card's full width in a narrow panel.
+        value_row = QHBoxLayout()
+        value_row.addWidget(self.cost_value)
+        value_row.addStretch()
+        value_row.addWidget(self.cost_chip, alignment=Qt.AlignVCenter)
         self.chart = PriceStepChart(height=40)
         self.cost_detail = QLabel('')
         self.cost_detail.setWordWrap(True)
@@ -106,8 +112,8 @@ class IngredientInspector(QScrollArea):
         cl = QVBoxLayout(card)
         cl.setContentsMargins(12, 12, 12, 12)
         cl.setSpacing(6)
-        cl.addLayout(head)
-        cl.addWidget(self.cost_value)
+        cl.addWidget(self.cost_title)
+        cl.addLayout(value_row)
         cl.addWidget(self.chart)
         cl.addWidget(self.cost_detail)
 
@@ -240,7 +246,7 @@ class IngredientInspector(QScrollArea):
             self.cost_chip.hide()
         prices = db.get_ingredient_prices(row['Id'])
         self.chart.set_prices([(p['effective_date'], p['unit_price']) for p in prices])
-        self.chart.setVisible(len(prices) > 1)
+        self._chart_wanted = len(prices) > 1
         if row.get('PriceCount'):
             parts = []
             if row.get('CasePrice') is not None and row.get('UnitsPerCase'):
@@ -257,6 +263,30 @@ class IngredientInspector(QScrollArea):
             text += f"\nFacility: {row['FacilityAllergens']}"
         self.allergens.setText(text)
         self.allergens.setStyleSheet(f'color: {_KALE if row.get("Allergens") else _MUTED};')
+        self._fit()
+
+    def _fit(self):
+        '''Keep the panel from scrolling: drop the price sparkline, then
+        shorten the photo, then hide it, stopping once everything fits.'''
+        if self._id is None:
+            return
+        steps = ((self._chart_wanted, _PHOTO_H), (False, _PHOTO_H), (False, _SMALL_PHOTO_H), (False, 0))
+        room = self.viewport().height()
+        for chart, photo_h in steps:
+            self.chart.setVisible(chart)
+            self._set_photo_height(photo_h)
+            if content_height(self) <= room:
+                break
+
+    def _set_photo_height(self, h):
+        self.photo.setVisible(h > 0)
+        if h and h != self.photo.height():
+            self.photo.setFixedHeight(h)
+            self._show_photo()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._fit()
 
     def _fill_usage(self, row, prev, cur):
         while self._usage_rows.count():
@@ -313,16 +343,25 @@ class IngredientInspector(QScrollArea):
             self.show_ingredient(self._row)
 
     def _set_photo_placeholder(self, row):
+        self._photo_image = None
         self.photo.setPixmap(QPixmap())
         self.photo.setText('No photo' if row.get('Flags', {}).get('no_photo') else '')
         self.photo.setStyleSheet(f'background: {tint(row.get("TagColor")).name()};'
                                  f' border-radius: 8px; color: {_MUTED}; font-size: 12px;')
 
     def _apply_photo(self, image):
-        # Thumbnails are square; crop the middle band for the banner.
-        y = max(0, (image.height() - _PHOTO_H) // 2)
+        self._photo_image = image
         self.photo.setText('')
-        self.photo.setPixmap(QPixmap.fromImage(image.copy(0, y, _PHOTO_W, _PHOTO_H)))
+        self._show_photo()
+
+    def _show_photo(self):
+        # Thumbnails are square; crop the middle band for the banner.
+        image = self._photo_image
+        if image is None:
+            return
+        h = self.photo.height()
+        y = max(0, (image.height() - h) // 2)
+        self.photo.setPixmap(QPixmap.fromImage(image.copy(0, y, _PHOTO_W, h)))
 
 
 def _fmt(value):

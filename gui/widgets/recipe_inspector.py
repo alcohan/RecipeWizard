@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 )
 
 import db
+from gui.widgets.fit import PANEL_PHOTO, PANEL_PHOTO_SMALL, content_height
 from gui.widgets.flow_layout import FlowLayout
 from gui.services import food_cost
 from gui.widgets.recipe_gallery import diet_pill_spec, pill, tag_pill_spec
@@ -32,7 +33,6 @@ _ROMAINE_HOVER = '#285900'
 _MUTED = '#55624c'
 _BORDER = '#ebe1cd'
 _WARN = '#8a4a00'
-_WEDGE = 184
 
 
 def _eyebrow(text):
@@ -204,11 +204,13 @@ class RecipeInspector(QScrollArea):
         name_col.addWidget(self.review_note)
         bl.addLayout(name_col)
         bl.addWidget(stats)
-        comp_col = QVBoxLayout()
+        self._comp_col_host = QWidget()
+        comp_col = QVBoxLayout(self._comp_col_host)
+        comp_col.setContentsMargins(0, 0, 0, 0)
         comp_col.setSpacing(6)
         comp_col.addWidget(self.components_title)
         comp_col.addWidget(self.component_list)
-        bl.addLayout(comp_col)
+        bl.addWidget(self._comp_col_host)
         diet_col = QVBoxLayout()
         diet_col.setSpacing(6)
         diet_col.addWidget(_eyebrow('Tags & diets'))
@@ -252,7 +254,7 @@ class RecipeInspector(QScrollArea):
         if self.wedge is not None:
             self.wedge.setParent(None)
             self.wedge.deleteLater()
-        self.wedge = WedgeView(rid, size=_WEDGE, defer=True)
+        self.wedge = WedgeView(rid, size=PANEL_PHOTO[0], height=PANEL_PHOTO[1], defer=True)
         self._wedge_slot.addWidget(self.wedge, alignment=Qt.AlignHCenter)
         self.wedge.render_async()
 
@@ -296,6 +298,31 @@ class RecipeInspector(QScrollArea):
             lines += [f'<span style="color: #8a4a00">{a}</span> <span style="color: {_MUTED}">— '
                       f'{", ".join(src)}</span>' for a, src in facility]
         self.allergens.setText('<br>'.join(lines) if lines else f'<span style="color: {_MUTED}">None</span>')
+        self._fit()
+
+    def _fit(self):
+        '''Keep the panel from scrolling: shrink the photo, then hide it,
+        then drop the components list, stopping once everything fits.'''
+        if self._id is None or self.wedge is None:
+            return
+        steps = (
+            (True, PANEL_PHOTO),
+            (True, PANEL_PHOTO_SMALL),
+            (True, None),
+            (False, None),
+        )
+        room = self.viewport().height()
+        for components, photo in steps:
+            self._comp_col_host.setVisible(components)
+            self.wedge.setVisible(photo is not None)
+            if photo:
+                self.wedge.set_display_size(*photo)
+            if content_height(self) <= room:
+                break
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._fit()
 
     def _fill_components(self, rid):
         # "Romaine • Kale • Jalapenos • ...", in the recipe's order. The

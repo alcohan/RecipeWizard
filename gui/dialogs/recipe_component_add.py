@@ -97,7 +97,7 @@ class _MatchDelegate(QStyledItemDelegate):
 
         base = QFont(option.font)
         small = QFont(option.font)
-        small.setPointSizeF(max(7.0, option.font.pointSizeF() * 0.85))
+        small.setPointSizeF(max(8.0, option.font.pointSizeF() * 0.85))
         x = rect.x() + self.PAD_X
         cy = rect.center().y()
 

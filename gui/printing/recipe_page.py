@@ -47,7 +47,8 @@ MARGIN_X = 43.0
 MARGIN_TOP = 34.0
 MARGIN_BOTTOM = 30.0
 SIDE_W = 150.0          # nutrition + scoop key column
-WEDGE = 112.0           # the photo or wedge, top-right over that column
+WEDGE = 112.0           # the wedge (no photo), centred over that column
+PHOTO_H = SIDE_W * 3 / 4   # a photo spans the column at 4:3
 GUTTER = 16.0
 FAMILY = 'Segoe UI'
 
@@ -272,7 +273,7 @@ class RecipePageLayout:
         y += m.wrapped_height(F_TITLE, self.data['name'], left_w) + 5.0
         y += self._meta_height(m, left_w) + 10.0
         y += self._allergen_box_height(m, left_w)
-        return max(y, MARGIN_TOP + 24.0 + 12.0 + WEDGE)
+        return max(y, MARGIN_TOP + 24.0 + 12.0 + max(WEDGE, PHOTO_H))
 
     def _meta_items(self):
         d = self.data
@@ -431,7 +432,7 @@ class RecipePagePainter:
         x = MARGIN_X
         y = MARGIN_TOP + 24.0 + 12.0
         left_w = L.table_w        # same width as the ingredients table
-        self._wedge(x + L.content_w - WEDGE, y)
+        self._wedge(x + L.content_w - SIDE_W, y)
         y += g.wrapped(x, y, left_w, F_TITLE, self.accent, self.data['name']) + 5.0
         # format / tags / diets, then yield and serving on their own line
         top, line_y = y, y
@@ -456,13 +457,15 @@ class RecipePagePainter:
         self._allergen_box(x, y, left_w)
 
     def _wedge(self, x, y):
-        '''The recipe's photo, or its wedge when it has none.'''
+        '''The recipe's photo across the side column at 4:3, or its wedge
+        centred over the column when it has none. `x` is the column's left.'''
         d = self.data
         if d.get('photo'):
-            img = photo_image(d['photo'], 480)
+            img = photo_image(d['photo'], 600, 450, radius=40)
             if not img.isNull():
-                self.g.image(x, y, WEDGE, WEDGE, img)
+                self.g.image(x, y, SIDE_W, PHOTO_H, img)
                 return
+        x += (SIDE_W - WEDGE) / 2
         shape = d['format']['shape'] if d['format'] else None
         color = d['format']['color'] if d['format'] else None
         try:
