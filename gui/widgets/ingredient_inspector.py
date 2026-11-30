@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
 )
 
 import db
-from gui.widgets.fit import content_height
+from gui.widgets.fit import content_height, resized
 from gui.models.ingredients_model import format_change, format_unit_price
 from gui.thumbs import load_thumbnail
 from gui.widgets.ingredient_table import tint
@@ -286,7 +286,8 @@ class IngredientInspector(QScrollArea):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        self._fit()
+        if resized(self):
+            self._fit()
 
     def _fill_usage(self, row, prev, cur):
         while self._usage_rows.count():

@@ -62,7 +62,7 @@ from gui.widgets.editor_results import EditorResults
 from gui.widgets.recipe_print_view import RecipePrintView
 from gui.widgets.toolbar_controls import SegmentedSwitch
 from gui.widgets.undo_keys import pass_undo_keys
-from gui.widgets.fit import PANEL_PHOTO, PANEL_PHOTO_SMALL, content_height
+from gui.widgets.fit import PANEL_PHOTO, PANEL_PHOTO_SMALL, content_height, resized
 from gui.widgets.flow_layout import FlowLayout
 from gui.widgets.format_segments import FormatSegments
 from gui.widgets.template_summary import TemplateSummaryLine
@@ -1256,7 +1256,8 @@ class _ResizeScroll(QScrollArea):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        self._on_resize()
+        if resized(self):
+            self._on_resize()
 
 
 class _PhotoDropBox(QWidget):
