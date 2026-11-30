@@ -115,3 +115,27 @@ def test_sorting_keeps_column_widths(qapp):
             assert widths() == before, (mode, key)
             matrix._on_header_clicked(col)
             assert widths() == before, (mode, key)
+
+
+def test_inspector_fit_settles_at_every_height(lib, qapp):
+    # Hiding the photo can take the scrollbar away, which widens the
+    # panel; the fit mustn't then flip the photo back on (flicker).
+    from gui.models.recipes_model import RecipesModel
+    from gui.widgets.recipe_inspector import RecipeInspector
+    rid = lib.recipe('A recipe with quite a long name for wrapping', 'Salad')
+    for n in range(12):
+        ing = lib.ingredient(f'Ingredient number {n}', '1 oz', 'Greens')
+        lib.sql('INSERT INTO Connections (ParentRecipe, ChildIngredient, Quantity) VALUES (?, ?, 1);', (rid, ing))
+    model = RecipesModel()
+    inspector = RecipeInspector()
+    inspector.show()
+    inspector.show_recipe(model.row_dict(model.row_for_id(rid)))
+    for h in range(300, 900, 4):
+        inspector.resize(320, h)
+        for _ in range(3):
+            qapp.processEvents()
+        w = inspector.wedge
+        first = (w.isVisible(), w.size(), inspector._comp_col_host.isVisible())
+        for _ in range(6):
+            qapp.processEvents()
+            assert (w.isVisible(), w.size(), inspector._comp_col_host.isVisible()) == first, h

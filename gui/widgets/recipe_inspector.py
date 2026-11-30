@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
 )
 
 import db
-from gui.widgets.fit import PANEL_PHOTO, PANEL_PHOTO_SMALL, content_height
+from gui.widgets.fit import PANEL_PHOTO, PANEL_PHOTO_SMALL, content_height, resized
 from gui.widgets.flow_layout import FlowLayout
 from gui.services import food_cost
 from gui.widgets.recipe_gallery import diet_pill_spec, pill, tag_pill_spec
@@ -322,7 +322,8 @@ class RecipeInspector(QScrollArea):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        self._fit()
+        if resized(self):
+            self._fit()
 
     def _fill_components(self, rid):
         # "Romaine • Kale • Jalapenos • ...", in the recipe's order. The
