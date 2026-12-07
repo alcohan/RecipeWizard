@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 import config
 import db
 from gui.widgets import config_kit as kit
+from gui.widgets.fit import fit_to_screen
 
 _SEEN_KEY = 'portion_review_shown'
 
@@ -50,7 +51,7 @@ class PortionReviewDialog(QDialog):
     def __init__(self, parent=None, first_run=False):
         super().__init__(parent)
         self.setWindowTitle(f'{config.APPNAME} | Check recipes against portion rules')
-        self.resize(900, 640)
+        fit_to_screen(self, 900, 640)
         self.setStyleSheet(f'QDialog {{ background: {kit.BG}; }}')
         self.changed = False          # True once anything was brought across
         self._undo = None             # {recipe_id: snapshot} of the last apply

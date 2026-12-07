@@ -32,7 +32,7 @@ from gui.dialogs.archive_confirm import confirm_archive_ingredient
 from gui.dialogs.ingredient_price_edit import IngredientPriceEditDialog
 from gui.images import choose_photo
 from gui.models.ingredients_model import format_change, format_unit_price
-from gui.widgets.ingredient_fields import UNIT_TIP, info_icon, AllergenChecks, CategoryPills, NutritionGrid, StatementBox
+from gui.widgets.ingredient_fields import TOOL_TIP, UNIT_PLACEHOLDER, UNIT_TIP, unit_problem, info_icon, AllergenChecks, CategoryPills, NutritionGrid, StatementBox
 from gui.widgets.ingredient_thumb import IngredientThumb
 from gui.widgets.portion_tool_field import attach_tool_picker
 from gui.widgets.toolbar_controls import ToolbarCombo
@@ -41,6 +41,7 @@ from gui.widgets.price_chart import PriceStepChart
 from gui.widgets.usda_panel import UsdaLookupPanel
 from gui.widgets.wedge_view import WedgeView
 from utilities import portions
+from gui.widgets.fit import fit_to_screen
 
 
 _KALE = '#082c00'
@@ -118,6 +119,7 @@ def _labelled(label, widget, width=None, tip=''):
     if width:
         widget.setFixedWidth(width)
     col.addWidget(widget)
+    col.addStretch()      # keep label and field at the top when the row is taller
     return col
 
 
@@ -168,7 +170,7 @@ class IngredientEditDialog(QDialog):
         row = db.get_ingredients(ingredient_id)
         self._row = row
         self.setWindowTitle(f"{config.APPNAME} | {row['Name']}")
-        self.resize(1100, 840)
+        fit_to_screen(self, 1100, 840)
         self.setStyleSheet(f'QDialog {{ background: #ffffff; }} QLabel {{ color: {_KALE}; }}')
 
         self._usage = db.get_ingredient_usage(ingredient_id)
@@ -243,6 +245,7 @@ class IngredientEditDialog(QDialog):
         self.name_edit = QLineEdit(row.get('Name') or '')
         self.name_edit.textChanged.connect(lambda t: self.title.setText(t or ' '))
         self.unit_edit = QLineEdit(row.get('Unit') or '')
+        self.unit_edit.setPlaceholderText(UNIT_PLACEHOLDER)
         self.weight_edit = QLineEdit(_num_text(row.get('Weight')))
         self.weight_edit.setValidator(QDoubleValidator(0.0, 1_000_000.0, 4))
         self.weight_edit.setAlignment(Qt.AlignRight)
@@ -276,7 +279,7 @@ class IngredientEditDialog(QDialog):
         self.weight_edit.editingFinished.connect(self._on_weight_edited)
         self.unit_edit.editingFinished.connect(self._on_unit_edited)
         fields.addLayout(_labelled('Portioned', self.basis_combo, 110, BASIS_TIP))
-        fields.addLayout(_labelled('Portion tool', self.portion_edit, 160))
+        fields.addLayout(_labelled('Portion tool', self.portion_edit, 160, TOOL_TIP))
         # How portion rules read the unit; shown only for a category some
         # format sizes by rule (Greens, Grains…).
         self.portion_hint = QLabel('')
@@ -286,6 +289,12 @@ class IngredientEditDialog(QDialog):
         facts_col.setSpacing(6)
         facts_col.addWidget(self.basis_note)
         facts_col.addLayout(fields)
+        # Only once the Unit is edited: saved units like "ea" shouldn't nag on open.
+        self.unit_hint = QLabel('')
+        self.unit_hint.setStyleSheet(f'color: {_UP_FG}; font-size: 12px;')
+        self.unit_hint.hide()
+        self.unit_edit.textEdited.connect(self._sync_unit_hint)
+        facts_col.addWidget(self.unit_hint)
         facts_col.addWidget(self.portion_hint)
         layout.addLayout(facts_col)
 
@@ -582,6 +591,11 @@ class IngredientEditDialog(QDialog):
         self.per_unit_label.setText(f'PER {unit.upper()}')
         self.nutrition_title.setText(f'Nutrition per {unit}')
         self._sync_portion_hint()
+
+    def _sync_unit_hint(self, text):
+        problem = unit_problem(text)
+        self.unit_hint.setText(problem)
+        self.unit_hint.setVisible(bool(problem))
 
     def _sync_portion_hint(self):
         category = getattr(self, 'category', None)
@@ -933,7 +947,7 @@ class UsdaLookupDialog(QDialog):
     def __init__(self, name, unit, weight, parent=None):
         super().__init__(parent)
         self.setWindowTitle(f'{config.APPNAME} | USDA lookup — {name}')
-        self.resize(460, 760)
+        fit_to_screen(self, 460, 760)
         self.chosen = None
         self.panel = UsdaLookupPanel()
         self.panel.set_target(unit, weight)

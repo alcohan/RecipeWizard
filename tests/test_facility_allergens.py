@@ -91,3 +91,20 @@ def test_backup_merge_keeps_facility_flag(lib, tmp_path):
     con = sqlite3.connect(lib.path)
     assert con.execute('SELECT facility FROM ingredient_allergens').fetchall() == [(1,)]
     con.close()
+
+
+def test_new_allergen_can_be_renamed(lib):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication
+    from gui.tabs.allergens_page import AllergensPage
+    app = QApplication.instance() or QApplication([])
+    page = AllergensPage()
+    new_id = page.new_allergen()
+    assert page.list.state() == page.list.State.EditingState     # opens straight into rename
+    QTest.keyClick(page.list, Qt.Key_Escape)
+    QTest.keyClick(page.list, Qt.Key_F2)                          # and can be renamed again later
+    assert page.list.state() == page.list.State.EditingState
+    page.list.currentItem().setText('Mustard')
+    app.processEvents()
+    assert next(r['name'] for r in db.get_allergen_usage() if r['id'] == new_id) == 'Mustard'

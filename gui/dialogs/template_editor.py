@@ -30,6 +30,7 @@ from gui.dialogs.recipe_component_add import RecipeComponentAddDialog
 from gui.widgets import config_kit as kit
 from utilities import portions, scenarios
 from utilities.wedge_renderer import render_recipe
+from gui.widgets.fit import fit_to_screen
 
 
 _DEFAULT_COLOR = '#347200'
@@ -103,7 +104,7 @@ class TemplatesManagerDialog(QDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowTitle(f'{config.APPNAME} | Formats & templates')
-        self.resize(1080, 700)
+        fit_to_screen(self, 1080, 700)
         self.editor = TemplatesEditor()
         button_box = QDialogButtonBox(QDialogButtonBox.Close)
         button_box.rejected.connect(self.reject)
