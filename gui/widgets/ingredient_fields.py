@@ -29,7 +29,25 @@ _FIELD_BORDER = '#7d8771'
 _MUTED = '#55624c'
 
 # Unit field tooltip, in the ingredient editor and New ingredient.
-UNIT_TIP = 'The serving amount, for display and reference. Portion rules also read cups and f.oz from it.'
+UNIT_TIP = 'One serving: an amount and a measure, like 1 f.oz, 1/2 ea or 1/4 cup. Portion rules read cups and f.oz.'
+UNIT_PLACEHOLDER = 'e.g. 1/2 cup'
+TOOL_TIP = 'For display and reference on the recipe sheet. Doesn’t change nutrition or cost.'
+
+
+def unit_problem(text):
+    '''Why a Unit can't be read as amount + measure, or '' if it can
+    (or is blank).'''
+    from utilities.portions import parse_unit
+    text = (text or '').strip()
+    if not text:
+        return ''
+    unit = parse_unit(text)
+    if unit is None:
+        word = text.split()[0] if text.split() else 'oz'
+        return f'Start with an amount, e.g. 1 {word}'
+    if not unit.measure:
+        return f'Add a measure, e.g. {text} ea'
+    return ''
 
 
 def num_text(value):

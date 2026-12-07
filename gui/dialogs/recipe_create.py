@@ -20,6 +20,7 @@ import db
 from gui.widgets.toolbar_controls import ToolbarCombo
 from utilities import portions
 from utilities.wedge_renderer import render_recipe
+from gui.widgets.fit import fit_to_screen
 
 
 _KALE = '#082c00'
@@ -109,7 +110,7 @@ class RecipeCreateDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle('New recipe')
         self.setModal(True)
-        self.resize(720, 640)
+        fit_to_screen(self, 720, 640)
         self.new_id = 0
         self.status_message = ''
         self._edit_templates = edit_templates

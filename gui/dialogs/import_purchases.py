@@ -20,6 +20,7 @@ from gui.widgets import config_kit as kit
 from gui.widgets.vendor_item_editor import VendorItemEditor
 from utilities import purchase_import as pi
 from gui.widgets.text_fit import elide
+from gui.widgets.fit import fit_to_screen
 
 _LAST_DIR = 'imports/lastDir'
 _RED = '#a3261b'
@@ -183,7 +184,7 @@ class FormatDialog(QDialog):
         self.format_id = None
         layout = QVBoxLayout(self)
         layout.addWidget(self.editor)
-        self.resize(900, 760)
+        fit_to_screen(self, 900, 760)
 
     def accept(self):
         self.format_id = self.editor.format_id
@@ -338,7 +339,7 @@ class ImportPurchasesDialog(QDialog):
         layout.addWidget(header_frame)
         layout.addWidget(self.pages, stretch=1)
         layout.addWidget(footer_frame)
-        self.resize(1240, 860)
+        fit_to_screen(self, 1240, 860)
 
         self._load_file_page()
         self._go(0)

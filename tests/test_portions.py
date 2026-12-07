@@ -54,3 +54,11 @@ def test_shares_reproduce_the_current_split_by_volume():
 def test_matches_uses_a_relative_tolerance():
     assert portions.matches(0.333, 1 / 3)
     assert not portions.matches(0.15, 1 / 6)
+
+
+def test_unit_hint_asks_for_amount_and_measure():
+    from gui.widgets.ingredient_fields import unit_problem
+    assert unit_problem('') == ''
+    assert unit_problem('1 f.oz') == unit_problem('1/2 ea') == unit_problem('1/4 C') == ''
+    assert unit_problem('oz') == 'Start with an amount, e.g. 1 oz'
+    assert unit_problem('1/2') == 'Add a measure, e.g. 1/2 ea'

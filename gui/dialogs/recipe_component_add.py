@@ -32,6 +32,7 @@ import db
 from gui.widgets.wedge_view import WedgeView
 from utilities import fuzzy
 from gui.widgets.text_fit import elide, text_width
+from gui.widgets.fit import fit_to_screen
 
 
 _KALE = '#082c00'
@@ -176,7 +177,7 @@ class RecipeComponentAddDialog(QDialog):
         can't hold one that is the format or contains one).'''
         super().__init__(parent)
         self.setWindowTitle(f'{config.APPNAME} | Add to {recipe_name}')
-        self.resize(620, 700)
+        fit_to_screen(self, 620, 700)
 
         self.recipe_id = recipe_id
         self._ingredients_only = ingredients_only

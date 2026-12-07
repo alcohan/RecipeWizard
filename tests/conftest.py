@@ -1,4 +1,5 @@
 import os
+import shutil
 import sqlite3
 import sys
 import tempfile
@@ -26,6 +27,7 @@ class Library:
 
     def sql(self, statement, params=()):
         con = sqlite3.connect(self.path)
+        con.execute('PRAGMA synchronous = OFF;')   # test data: skip the disk flush per commit
         try:
             cur = con.execute(statement, params)
             rows = cur.fetchall()
@@ -63,14 +65,28 @@ class Library:
         return {name: round(q, 4) for name, (q, _s, _t) in self.rows(recipe_id).items()}
 
 
-@pytest.fixture
-def lib(tmp_path, monkeypatch):
-    path = str(tmp_path / 'builder.db')
+@pytest.fixture(scope='session')
+def _migrated_library(tmp_path_factory):
+    '''One freshly built, migrated library per run. Building one takes
+    ~0.6 s (mostly SQLite writes), so each test gets a copy instead.'''
+    path = str(tmp_path_factory.mktemp('template') / 'library.db')
     con = sqlite3.connect(path)
     for f in ('sql/setup/tables.sql', 'sql/setup/views.sql'):
         con.executescript(open(os.path.join(ROOT, f), encoding='utf-8').read())
     con.commit()
     con.close()
+    original = config.DATABASE
+    config.DATABASE = path
+    try:
+        setup.migrateDB(path)
+    finally:
+        config.DATABASE = original
+    return path
+
+
+@pytest.fixture
+def lib(tmp_path, monkeypatch, _migrated_library):
+    path = str(tmp_path / 'builder.db')
+    shutil.copyfile(_migrated_library, path)
     monkeypatch.setattr(config, 'DATABASE', path)
-    setup.migrateDB(path)
     return Library(path)

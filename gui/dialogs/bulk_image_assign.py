@@ -8,13 +8,14 @@ from PySide6.QtWidgets import (
 import config
 import db
 from gui.images import available_images
+from gui.widgets.fit import fit_to_screen
 
 
 class BulkImageAssignDialog(QDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowTitle(f'{config.APPNAME} | Bulk Assign Images')
-        self.resize(720, 600)
+        fit_to_screen(self, 720, 600)
 
         self._combos = {}  # ingredient_id -> QComboBox
 

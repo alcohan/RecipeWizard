@@ -62,7 +62,7 @@ from gui.widgets.editor_results import EditorResults
 from gui.widgets.recipe_print_view import RecipePrintView
 from gui.widgets.toolbar_controls import SegmentedSwitch
 from gui.widgets.undo_keys import pass_undo_keys
-from gui.widgets.fit import PANEL_PHOTO, PANEL_PHOTO_SMALL, content_height, resized
+from gui.widgets.fit import PANEL_PHOTO, PANEL_PHOTO_SMALL, content_height, resized, fit_to_screen
 from gui.widgets.flow_layout import FlowLayout
 from gui.widgets.format_segments import FormatSegments
 from gui.widgets.template_summary import TemplateSummaryLine
@@ -1203,7 +1203,7 @@ class RecipeEditDialog(QDialog):
         super().__init__(parent)
         self.widget = RecipeEditWidget(recipe_id, parent=self)
         self.setWindowTitle(f"{config.APPNAME} | {self.widget.title()}")
-        self.resize(1280, 820)
+        fit_to_screen(self, 1280, 820)
         self.widget.titleChanged.connect(
             lambda name: self.setWindowTitle(f"{config.APPNAME} | {name}")
         )

@@ -7,12 +7,36 @@ which diets exclude it. Deleting one clears it from ingredients and
 diet rules, after asking. `changed` tells the main window to refresh.
 '''
 from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import (
-    QAbstractItemView, QHBoxLayout, QListWidget, QListWidgetItem, QMessageBox, QVBoxLayout, QWidget,
+    QAbstractItemView, QHBoxLayout, QListWidget, QListWidgetItem, QMessageBox, QStyledItemDelegate,
+    QVBoxLayout, QWidget,
 )
 
 import db
 from gui.widgets import config_kit as kit
+
+
+_USAGE = Qt.UserRole + 1
+
+
+class _UsageDelegate(QStyledItemDelegate):
+    '''Draws the usage line right-aligned on each row. (An item widget
+    would block renaming: Qt treats it as an open editor.)'''
+
+    def paint(self, painter, option, index):
+        super().paint(painter, option, index)
+        text = index.data(_USAGE)
+        view = self.parent()
+        if not text or (view.state() == view.State.EditingState and view.currentIndex() == index):
+            return
+        painter.save()
+        font = QFont(option.font)
+        font.setPixelSize(12)
+        painter.setFont(font)
+        painter.setPen(QColor(kit.MUTED))
+        painter.drawText(option.rect.adjusted(0, 0, -22, 0), Qt.AlignRight | Qt.AlignVCenter, text)
+        painter.restore()
 
 
 class AllergensPage(QWidget):
@@ -35,6 +59,7 @@ class AllergensPage(QWidget):
         self.list.setMaximumWidth(560)
         self.list.setDragDropMode(QAbstractItemView.InternalMove)
         self.list.setDefaultDropAction(Qt.MoveAction)
+        self.list.setItemDelegate(_UsageDelegate(self.list))
         self.list.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed)
         self.list.itemChanged.connect(self._on_renamed)
         self.list.model().rowsMoved.connect(self._on_reordered)
@@ -79,24 +104,13 @@ class AllergensPage(QWidget):
             if excluded_by.get(r['id']):
                 tip += '\nExcluded from ' + ', '.join(excluded_by[r['id']])
             item.setToolTip(tip)
-            item.setData(Qt.UserRole + 1, ' · '.join(bits))
+            item.setData(_USAGE, ' · '.join(bits))
             self.list.addItem(item)
             item.setText(f"{r['name']}")
         self.list.blockSignals(False)
-        self._decorate()
         row = next((i for i, r in enumerate(self._rows) if r['id'] == select_id), 0 if self._rows else -1)
         self.list.setCurrentRow(row)
         self._sync_buttons()
-
-    def _decorate(self):
-        '''Show the usage line under each name (kept out of the editable text).'''
-        for i in range(self.list.count()):
-            item = self.list.item(i)
-            label = kit.note(item.data(Qt.UserRole + 1))
-            label.setAttribute(Qt.WA_TransparentForMouseEvents)
-            label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-            label.setStyleSheet(label.styleSheet() + ' padding-right: 12px;')
-            self.list.setItemWidget(item, label)
 
     def current(self):
         row = self.list.currentRow()

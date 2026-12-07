@@ -31,9 +31,10 @@ import config
 import db
 from gui.images import IMAGE_EXTENSIONS
 from gui.thumbs import load_thumbnail
-from gui.widgets.ingredient_fields import UNIT_TIP, info_icon, AllergenChecks, CategoryPills, NutritionGrid, StatementBox, num_text
+from gui.widgets.ingredient_fields import TOOL_TIP, UNIT_PLACEHOLDER, UNIT_TIP, unit_problem, info_icon, AllergenChecks, CategoryPills, NutritionGrid, StatementBox, num_text
 from gui.widgets.portion_tool_field import attach_tool_picker
 from gui.widgets.usda_panel import UsdaLookupPanel
+from gui.widgets.fit import fit_to_screen
 
 
 _KALE = '#082c00'
@@ -43,6 +44,7 @@ _MUTED = '#55624c'
 _BORDER = '#ebe1cd'
 _FIELD_BORDER = '#7d8771'
 _BG = '#fffaf2'
+_UNIT_WARN = '#8a4a00'
 _MONO = "ui-monospace, 'Cascadia Mono', Consolas, monospace"
 
 _FIELD = f'''
@@ -79,7 +81,21 @@ def _labelled(label, widget, width=None, tip=''):
     if width:
         widget.setFixedWidth(width)
     col.addWidget(widget)
+    col.addStretch()      # keep label and field at the top when the row is taller
     return col
+
+
+def _unit_hint_label():
+    hint = QLabel('')
+    hint.setStyleSheet(f'color: {_UNIT_WARN}; font-size: 12px;')
+    hint.hide()
+    return hint
+
+
+def _show_unit_hint(hint, text):
+    problem = unit_problem(text)
+    hint.setText(problem)
+    hint.setVisible(bool(problem))
 
 
 class _PhotoDrop(QLabel):
@@ -127,7 +143,7 @@ class IngredientNewDialog(QDialog):
     def __init__(self, parent=None, name='', show_usda=True):
         super().__init__(parent)
         self.setWindowTitle(f'{config.APPNAME} | New ingredient')
-        self.resize(1100 if show_usda else 700, 800)
+        fit_to_screen(self, 1100 if show_usda else 700, 800)
         self.setStyleSheet(f'QDialog {{ background: #ffffff; }} QLabel {{ color: {_KALE}; }}'
                            f' QCheckBox {{ color: {_KALE}; }}')
         self.new_id = 0
@@ -214,7 +230,7 @@ class IngredientNewDialog(QDialog):
         self.photo_name = QLabel('')
         self.photo_name.setStyleSheet(f'color: {_MUTED}; font-family: {_MONO}; font-size: 12px;')
         self.unit_edit = QLineEdit()
-        self.unit_edit.setPlaceholderText('oz')
+        self.unit_edit.setPlaceholderText(UNIT_PLACEHOLDER)
         self.weight_edit = QLineEdit()
         self.weight_edit.setValidator(QDoubleValidator(0.0, 1_000_000.0, 4))
         self.weight_edit.setAlignment(Qt.AlignRight)
@@ -223,11 +239,18 @@ class IngredientNewDialog(QDialog):
         attach_tool_picker(self.portion_edit)
         for e in (self.unit_edit, self.weight_edit):
             e.textChanged.connect(lambda _t: self._on_unit_changed())
-        facts = QHBoxLayout()
-        facts.setSpacing(12)
-        facts.addLayout(_labelled('Unit', self.unit_edit, 110, UNIT_TIP))
-        facts.addLayout(_labelled('Weight per unit (g)', self.weight_edit, 130))
-        facts.addLayout(_labelled('Portion tool', self.portion_edit, 160))
+        self.unit_hint = _unit_hint_label()
+        self.unit_edit.textChanged.connect(lambda t: _show_unit_hint(self.unit_hint, t))
+        facts_row = QHBoxLayout()
+        facts_row.setSpacing(12)
+        facts_row.addLayout(_labelled('Unit', self.unit_edit, 110, UNIT_TIP))
+        facts_row.addLayout(_labelled('Weight per unit (g)', self.weight_edit, 130))
+        facts_row.addLayout(_labelled('Portion tool', self.portion_edit, 160, TOOL_TIP))
+        facts_row.addStretch()
+        facts = QVBoxLayout()
+        facts.setSpacing(6)
+        facts.addLayout(facts_row)
+        facts.addWidget(self.unit_hint)
         facts.addStretch()
         photo_col = QVBoxLayout()
         photo_col.setSpacing(4)
@@ -342,7 +365,7 @@ class IngredientNewDialog(QDialog):
         show = not self.usda.isVisible()
         self.usda.setVisible(show)
         if show and self.width() < 1000:
-            self.resize(1100, self.height())
+            fit_to_screen(self, 1100, self.height())
         if show and self.name_edit.text().strip() and not self.usda.results.count():
             self._search_from_name()
         self._sync_toggle_label()
