@@ -123,6 +123,7 @@ class AllergenChecks(QWidget):
         self._chips = {}     # allergen id -> QPushButton
         self._state = {}     # allergen id -> OFF / CONTAINS / FACILITY
         self._diets = db.get_diets()
+        self._markers = []   # names of the ingredient's diet markers, for the diet hint
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(6)
@@ -191,6 +192,11 @@ class AllergenChecks(QWidget):
         '''Allergens that are only facility warnings.'''
         return sorted(a for a, s in self._state.items() if s == FACILITY)
 
+    def set_markers(self, names):
+        '''Diet markers count toward the "don't fit" hint too.'''
+        self._markers = list(names)
+        self._sync()
+
     def set_checked(self, ids, facility_ids=()):
         ids, facility_ids = set(ids), set(facility_ids)
         for a in self._state:
@@ -253,11 +259,72 @@ class AllergenChecks(QWidget):
         names_by_id = {a: self._chips[a].property('allergen') for a in self._chips}
         contains = [names_by_id[a] for a in self.checked_ids()]
         facility = [names_by_id[a] for a in self.facility_ids()]
-        out = diets.excluded_by(contains, self._diets, facility)
+        out = diets.excluded_by(contains, self._diets, facility, self._markers)
         if out:
             listed = out[0] if len(out) == 1 else ', '.join(out[:-1]) + ' or ' + out[-1]
             self.diet_hint.setText(f'Recipes with this don’t fit {listed}.')
         self.diet_hint.setVisible(bool(out))
+
+
+MARKER_TIP = 'For diet rules only (Configure › Diets). Never printed or listed as an allergen.'
+
+
+class MarkerChecks(QWidget):
+    '''Diet markers (Honey, Gelatin...) as on/off chips. Like allergens
+    they roll up to recipes, but only diet rules read them. `has_any`
+    is False when the library defines none (the dialog hides the row).'''
+    changed = Signal()
+
+    def __init__(self, ingredient_id=None, parent=None):
+        super().__init__(parent)
+        self._chips = {}     # marker id -> QPushButton
+        self._on = {}        # marker id -> bool
+        grid = QGridLayout(self)
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setHorizontalSpacing(6)
+        grid.setVerticalSpacing(6)
+        for col in range(3):
+            grid.setColumnStretch(col, 1)
+        rows = db.get_ingredient_allergens(ingredient_id or 0, kind='marker')
+        for i, m in enumerate(rows):
+            chip = QPushButton(literal(m['name']))
+            chip.setProperty('marker', m['name'])
+            chip.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+            chip.setMinimumWidth(0)
+            chip.setAutoDefault(False)
+            chip.setCursor(Qt.PointingHandCursor)
+            chip.clicked.connect(lambda _c=False, mid=m['id']: self._toggle(mid))
+            self._chips[m['id']] = chip
+            self._on[m['id']] = bool(m['checked'])
+            self._style(m['id'])
+            grid.addWidget(chip, i // 3, i % 3)
+        self.has_any = bool(rows)
+
+    def checked_ids(self):
+        return sorted(m for m, on in self._on.items() if on)
+
+    def checked_names(self):
+        return [self._chips[m].property('marker') for m in self.checked_ids()]
+
+    def set_checked(self, ids):
+        ids = set(ids)
+        for m in self._on:
+            self._on[m] = m in ids
+            self._style(m)
+        self.changed.emit()
+
+    def _toggle(self, mid):
+        self._on[mid] = not self._on[mid]
+        self._style(mid)
+        self.changed.emit()
+
+    def _style(self, mid):
+        chip, on = self._chips[mid], self._on[mid]
+        css = (f'border: 1px solid {_ROMAINE}; background: #eef5e6; color: {_KALE}; font-weight: 600;' if on
+               else f'border: 1px solid #d6d3d1; background: #ffffff; color: {_KALE};')
+        chip.setStyleSheet(f'QPushButton {{ {css} border-radius: 6px; padding: 4px 8px; text-align: left; }}')
+        name = chip.property('marker')
+        chip.setToolTip(f'{name}: ' + ('in this ingredient. Click: off.' if on else 'not in this ingredient. Click: on.'))
 
 
 def info_icon(tip):

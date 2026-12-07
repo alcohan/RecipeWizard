@@ -163,7 +163,7 @@ class EditorResults(QWidget):
         layout.addLayout(all_col)
         layout.addStretch()
 
-    def update_results(self, recipe, baseline, allergen_sources, facility_sources=()):
+    def update_results(self, recipe, baseline, allergen_sources, facility_sources=(), marker_sources=()):
         '''`recipe` and `baseline` are recipe_info() dicts (current and
         last-saved); `allergen_sources` is [(allergen, [names])], and
         `facility_sources` the same for facility-only warnings.'''
@@ -224,7 +224,7 @@ class EditorResults(QWidget):
                         w.deleteLater()
             elif item.widget() is not None:
                 item.widget().deleteLater()
-        if not allergen_sources and not facility_sources:
+        if not allergen_sources and not facility_sources and not marker_sources:
             none = QLabel('None')
             none.setStyleSheet(f'color: {_MUTED};')
             self._allergen_host.addWidget(none)
@@ -248,6 +248,23 @@ class EditorResults(QWidget):
             row = QHBoxLayout()
             row.setSpacing(8)
             name = QLabel(f'<b style="color: {_FACILITY}">{allergen}</b>')
+            name.setFixedWidth(80)
+            src = QLabel(', '.join(sources))
+            src.setWordWrap(True)
+            src.setStyleSheet(f'color: {_MUTED};')
+            row.addWidget(name, alignment=Qt.AlignTop)
+            row.addWidget(src, stretch=1)
+            self._allergen_host.addLayout(row)
+        if marker_sources:
+            head = QLabel('DIET MARKERS')
+            head.setStyleSheet(f'color: {_MUTED}; font-size: 11px; font-weight: 600; letter-spacing: 1px;')
+            head.setToolTip('For diet rules only, never printed as allergens')
+            self._allergen_host.addWidget(head)
+        for marker, sources in marker_sources:
+            row = QHBoxLayout()
+            row.setSpacing(8)
+            name = QLabel(marker)
+            name.setStyleSheet(f'color: {_MUTED};')
             name.setFixedWidth(80)
             src = QLabel(', '.join(sources))
             src.setWordWrap(True)

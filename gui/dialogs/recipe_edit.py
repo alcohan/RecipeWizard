@@ -787,7 +787,8 @@ class RecipeEditWidget(QWidget):
         self._refresh_chips(recipe)
         self.results.update_results(
             recipe, self._baseline, db.get_recipe_allergen_sources(self.recipe_id),
-            db.get_recipe_allergen_sources(self.recipe_id, facility=True))
+            db.get_recipe_allergen_sources(self.recipe_id, facility=True),
+            db.get_recipe_allergen_sources(self.recipe_id, markers=True))
         self.wedge.refresh()
         if hasattr(self, 'photo_links'):
             self._sync_photo_links()

@@ -31,7 +31,7 @@ import config
 import db
 from gui.images import IMAGE_EXTENSIONS
 from gui.thumbs import load_thumbnail
-from gui.widgets.ingredient_fields import TOOL_TIP, UNIT_PLACEHOLDER, UNIT_TIP, unit_problem, info_icon, AllergenChecks, CategoryPills, NutritionGrid, StatementBox, num_text
+from gui.widgets.ingredient_fields import MARKER_TIP, MarkerChecks, TOOL_TIP, UNIT_PLACEHOLDER, UNIT_TIP, unit_problem, info_icon, AllergenChecks, CategoryPills, NutritionGrid, StatementBox, num_text
 from gui.widgets.portion_tool_field import attach_tool_picker
 from gui.widgets.usda_panel import UsdaLookupPanel
 from gui.widgets.fit import fit_to_screen
@@ -322,6 +322,17 @@ class IngredientNewDialog(QDialog):
         layout.addWidget(_eyebrow('Contains allergens'))
         self.allergens = AllergenChecks()
         layout.addWidget(self.allergens)
+        self.markers = MarkerChecks()
+        self.markers.changed.connect(lambda: self.allergens.set_markers(self.markers.checked_names()))
+        self.allergens.set_markers(self.markers.checked_names())
+        if self.markers.has_any:
+            head = QHBoxLayout()
+            head.setSpacing(5)
+            head.addWidget(_eyebrow('Diet markers'))
+            head.addWidget(info_icon(MARKER_TIP))
+            head.addStretch()
+            layout.addLayout(head)
+            layout.addWidget(self.markers)
         layout.addStretch()
         self._update_unit_price()
         return area
@@ -441,7 +452,7 @@ class IngredientNewDialog(QDialog):
                 self.portion_edit.text(), self.category.selected(), self._image,
                 self.case_price.text(), self.case_yields.text(),
                 tuple(sorted(self.nutrition.values().items())), tuple(self.allergens.checked_ids()),
-                tuple(self.allergens.facility_ids()), self.statement.text())
+                tuple(self.allergens.facility_ids()), tuple(self.markers.checked_ids()), self.statement.text())
 
     def _save(self):
         name = self.name_edit.text().strip()
@@ -470,6 +481,7 @@ class IngredientNewDialog(QDialog):
         new_id = db.create_ingredient(values)
         db.set_ingredient_tag(new_id, self.category.selected())
         db.set_ingredient_allergens(new_id, self.allergens.checked_ids(), self.allergens.facility_ids())
+        db.set_ingredient_markers(new_id, self.markers.checked_ids())
         db.set_ingredient_statement(new_id, self.statement.text())
         if price:
             db.ingredient_price_new(new_id, (self.supplier.currentData(), price[0], price[1],
@@ -494,6 +506,7 @@ class IngredientNewDialog(QDialog):
             e.clear()
         self.nutrition.set_values({k: '' for k in self.nutrition.values()})
         self.allergens.set_checked([])
+        self.markers.set_checked([])
         self.category.set_selected(None)
         self._image = ''
         self.photo.reset()

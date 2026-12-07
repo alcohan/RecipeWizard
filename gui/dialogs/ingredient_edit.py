@@ -32,7 +32,7 @@ from gui.dialogs.archive_confirm import confirm_archive_ingredient
 from gui.dialogs.ingredient_price_edit import IngredientPriceEditDialog
 from gui.images import choose_photo
 from gui.models.ingredients_model import format_change, format_unit_price
-from gui.widgets.ingredient_fields import TOOL_TIP, UNIT_PLACEHOLDER, UNIT_TIP, unit_problem, info_icon, AllergenChecks, CategoryPills, NutritionGrid, StatementBox
+from gui.widgets.ingredient_fields import MARKER_TIP, MarkerChecks, TOOL_TIP, UNIT_PLACEHOLDER, UNIT_TIP, unit_problem, info_icon, AllergenChecks, CategoryPills, NutritionGrid, StatementBox
 from gui.widgets.ingredient_thumb import IngredientThumb
 from gui.widgets.portion_tool_field import attach_tool_picker
 from gui.widgets.toolbar_controls import ToolbarCombo
@@ -409,6 +409,17 @@ class IngredientEditDialog(QDialog):
         layout.addWidget(_eyebrow('Contains allergens'))
         self.allergens = AllergenChecks(self.ingredient_id)
         layout.addWidget(self.allergens)
+        self.markers = MarkerChecks(self.ingredient_id)
+        self.markers.changed.connect(lambda: self.allergens.set_markers(self.markers.checked_names()))
+        self.allergens.set_markers(self.markers.checked_names())
+        if self.markers.has_any:
+            head = QHBoxLayout()
+            head.setSpacing(5)
+            head.addWidget(_eyebrow('Diet markers'))
+            head.addWidget(info_icon(MARKER_TIP))
+            head.addStretch()
+            layout.addLayout(head)
+            layout.addWidget(self.markers)
 
         # Photo.
         layout.addWidget(_eyebrow('Photo'))
@@ -718,6 +729,7 @@ class IngredientEditDialog(QDialog):
             tuple(sorted(self.nutrition.values().items())), self.statement.text(),
             self.category.selected(), self._image,
             tuple(self.allergens.checked_ids()), tuple(self.allergens.facility_ids()),
+            tuple(self.markers.checked_ids()),
         )
 
     def _dirty(self):
@@ -780,6 +792,7 @@ class IngredientEditDialog(QDialog):
         db.set_ingredient_tag(self.ingredient_id, self.category.selected())
         db.set_ingredient_allergens(self.ingredient_id, self.allergens.checked_ids(),
                                     self.allergens.facility_ids())
+        db.set_ingredient_markers(self.ingredient_id, self.markers.checked_ids())
         self.modified = True
         self.status_message = f"Saved '{name}'"
         self._baseline = self._collect_state()

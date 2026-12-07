@@ -30,13 +30,17 @@ NUTRIENT_UNITS = {k: unit for k, _l, unit in NUTRIENTS}
 
 # Seeds: key, name, excluded allergen names, nutrient, op ('min'/'max'), amount.
 DEFAULT_DIETS = (
-    ('vegan', 'Vegan', ('Meat', 'Fish', 'Shellfish', 'Dairy', 'Eggs'), None, 'min', None),
+    ('vegan', 'Vegan', ('Meat', 'Fish', 'Shellfish', 'Dairy', 'Eggs', 'Honey'), None, 'min', None),
     ('vegetarian', 'Vegetarian', ('Meat', 'Fish', 'Shellfish'), None, 'min', None),
     ('dairy_free', 'Dairy-free', ('Dairy',), None, 'min', None),
     ('gluten_free', 'Gluten-free', ('Gluten',), None, 'min', None),
     ('high_protein', 'High protein', (), 'Protein', 'min', 30.0),
     ('high_fiber', 'High fiber', (), 'Fiber', 'min', 8.0),
 )
+
+# Diet markers seeded once (allergens rows with kind 'marker'). Only a new
+# library's Vegan excludes Honey; existing libraries opt in under Diets.
+DEFAULT_MARKERS = ('Honey', 'Gelatin', 'Alcohol')
 
 
 def _rule(key, name, excluded=(), nutrient=None, op='min', amount=None, strict=True):
@@ -81,10 +85,11 @@ def describe(rule):
     return ' · '.join(parts) or 'Every recipe fits (no rule yet)'
 
 
-def fits(rule, allergens, per_serving, facility=()):
+def fits(rule, allergens, per_serving, facility=(), markers=()):
     '''`allergens` the recipe contains; `facility` its facility-only
-    warnings, which count against a strict rule.'''
-    have = set(allergens or ())
+    warnings, which count against a strict rule; `markers` its diet
+    markers (Honey...), which count like contained allergens.'''
+    have = set(allergens or ()) | set(markers or ())
     if rule.get('strict', True):
         have |= set(facility or ())
     if rule.get('excluded') and have.intersection(rule['excluded']):
@@ -97,19 +102,19 @@ def fits(rule, allergens, per_serving, facility=()):
     return True
 
 
-def diets_for(allergens, per_serving, rule_list=None, facility=()):
+def diets_for(allergens, per_serving, rule_list=None, facility=(), markers=()):
     '''Keys of the diets a recipe fits, in rule order. `allergens` is
     an iterable of allergen names in the recipe's tree; `per_serving`
     maps NUTRIENTS keys to amounts per serving (missing = 0); `facility`
-    the recipe's facility-only warnings.'''
+    the recipe's facility-only warnings; `markers` its diet markers.'''
     return [r['key'] for r in (rule_list if rule_list is not None else _rules)
-            if fits(r, allergens, per_serving, facility)]
+            if fits(r, allergens, per_serving, facility, markers)]
 
 
-def excluded_by(allergen_names, rule_list=None, facility=()):
+def excluded_by(allergen_names, rule_list=None, facility=(), markers=()):
     '''Names of the diets an ingredient with these allergens (and these
     facility warnings) rules out.'''
-    have = set(allergen_names or ())
+    have = set(allergen_names or ()) | set(markers or ())
     warned = set(facility or ())
     out = []
     for r in (rule_list if rule_list is not None else _rules):

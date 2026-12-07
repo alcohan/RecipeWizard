@@ -261,6 +261,8 @@ class IngredientInspector(QScrollArea):
         text = row.get('Allergens') or 'None'
         if row.get('FacilityAllergens'):
             text += f"\nFacility: {row['FacilityAllergens']}"
+        if row.get('Markers'):
+            text += f"\nDiet markers: {row['Markers']}"
         self.allergens.setText(text)
         self.allergens.setStyleSheet(f'color: {_KALE if row.get("Allergens") else _MUTED};')
         self._fit()

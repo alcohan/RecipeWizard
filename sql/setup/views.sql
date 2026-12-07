@@ -63,13 +63,13 @@ AS SELECT Id
 FROM RecipesWithNutrition;
 
 -- Aggregate allergens up to recipes by walking the expanded ingredient tree.
--- Allergens a recipe contains: facility-only flags are left out.
+-- Allergens a recipe contains: facility-only flags and diet markers are left out.
 DROP VIEW IF EXISTS RecipeAllergens;
 CREATE VIEW RecipeAllergens AS
 SELECT DISTINCT rx.recipe_id, ia.allergen_id, a.name
 FROM recipe_ingredients_expanded rx
 JOIN ingredient_allergens ia ON rx.ingredient_id = ia.ingredient_id AND COALESCE(ia.facility, 0) = 0
-JOIN allergens a ON ia.allergen_id = a.id;
+JOIN allergens a ON ia.allergen_id = a.id AND COALESCE(a.kind, 'allergen') = 'allergen';
 
 -- "Made in a facility that also handles": allergens some ingredient in
 -- the tree is flagged facility for, and nothing in the tree contains.
@@ -78,6 +78,15 @@ CREATE VIEW RecipeFacilityAllergens AS
 SELECT DISTINCT rx.recipe_id, ia.allergen_id, a.name
 FROM recipe_ingredients_expanded rx
 JOIN ingredient_allergens ia ON rx.ingredient_id = ia.ingredient_id AND ia.facility = 1
-JOIN allergens a ON ia.allergen_id = a.id
+JOIN allergens a ON ia.allergen_id = a.id AND COALESCE(a.kind, 'allergen') = 'allergen'
 WHERE NOT EXISTS (SELECT 1 FROM RecipeAllergens ra
                   WHERE ra.recipe_id = rx.recipe_id AND ra.allergen_id = ia.allergen_id);
+
+-- Diet markers (Honey, Gelatin…) in a recipe's tree: read by diet rules
+-- only, never shown as allergens.
+DROP VIEW IF EXISTS RecipeMarkers;
+CREATE VIEW RecipeMarkers AS
+SELECT DISTINCT rx.recipe_id, ia.allergen_id, a.name
+FROM recipe_ingredients_expanded rx
+JOIN ingredient_allergens ia ON rx.ingredient_id = ia.ingredient_id
+JOIN allergens a ON ia.allergen_id = a.id AND a.kind = 'marker';
