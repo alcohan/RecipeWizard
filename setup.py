@@ -435,6 +435,23 @@ def migrateDB(path=None):
         sortOrder INTEGER
     );''')
 
+    # Diet markers: an allergens row with kind 'marker' (Honey, Gelatin…)
+    # is tagged on ingredients like an allergen but only diet rules read
+    # it (RecipeMarkers); it's never printed or listed as an allergen.
+    if not column_exists('allergens', 'kind'):
+        print('Migrating: adding allergens.kind (diet markers)')
+        cursor.execute("ALTER TABLE allergens ADD COLUMN kind TEXT NOT NULL DEFAULT 'allergen'")
+    cursor.execute("SELECT 1 FROM app_meta WHERE key = 'seeded_markers';")
+    if cursor.fetchone() is None:
+        from utilities.diets import DEFAULT_MARKERS
+        print('Migrating: adding default diet markers')
+        for name in DEFAULT_MARKERS:
+            cursor.execute("INSERT INTO allergens (name, sortOrder, kind)"
+                           " SELECT ?, (SELECT COALESCE(MAX(sortOrder), 0) + 1 FROM allergens), 'marker'"
+                           " WHERE NOT EXISTS (SELECT 1 FROM allergens WHERE lower(name) = lower(?));",
+                           (name, name))
+        cursor.execute("INSERT INTO app_meta (key, value) VALUES ('seeded_markers', '1');")
+
     # Diet rules (Configure › Diets): a diet excludes recipes with any of
     # its allergens and/or needs a nutrient per serving at least / at most
     # an amount. `key` is what saved views store. Seeded once from
@@ -587,7 +604,7 @@ CREATE VIEW RecipeAllergens AS
 SELECT DISTINCT rx.recipe_id, ia.allergen_id, a.name
 FROM recipe_ingredients_expanded rx
 JOIN ingredient_allergens ia ON rx.ingredient_id = ia.ingredient_id AND COALESCE(ia.facility, 0) = 0
-JOIN allergens a ON ia.allergen_id = a.id;
+JOIN allergens a ON ia.allergen_id = a.id AND COALESCE(a.kind, 'allergen') = 'allergen';
 
 -- "Made in a facility that also handles": allergens some ingredient in
 -- the tree is flagged facility for, and nothing in the tree contains.
@@ -596,9 +613,18 @@ CREATE VIEW RecipeFacilityAllergens AS
 SELECT DISTINCT rx.recipe_id, ia.allergen_id, a.name
 FROM recipe_ingredients_expanded rx
 JOIN ingredient_allergens ia ON rx.ingredient_id = ia.ingredient_id AND ia.facility = 1
-JOIN allergens a ON ia.allergen_id = a.id
+JOIN allergens a ON ia.allergen_id = a.id AND COALESCE(a.kind, 'allergen') = 'allergen'
 WHERE NOT EXISTS (SELECT 1 FROM RecipeAllergens ra
-                  WHERE ra.recipe_id = rx.recipe_id AND ra.allergen_id = ia.allergen_id);''')
+                  WHERE ra.recipe_id = rx.recipe_id AND ra.allergen_id = ia.allergen_id);
+
+-- Diet markers (Honey, Gelatin…) in a recipe's tree: read by diet rules
+-- only, never shown as allergens.
+DROP VIEW IF EXISTS RecipeMarkers;
+CREATE VIEW RecipeMarkers AS
+SELECT DISTINCT rx.recipe_id, ia.allergen_id, a.name
+FROM recipe_ingredients_expanded rx
+JOIN ingredient_allergens ia ON rx.ingredient_id = ia.ingredient_id
+JOIN allergens a ON ia.allergen_id = a.id AND a.kind = 'marker';''')
 
     # The ingredients list from a product's package label, printed under
     # the ingredient on recipe pages.

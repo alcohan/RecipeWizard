@@ -179,6 +179,7 @@ CREATE TABLE allergens (
   id INTEGER PRIMARY KEY AUTOINCREMENT
   , name TEXT
   , sortOrder INTEGER
+  , kind TEXT NOT NULL DEFAULT 'allergen'  -- 'marker': diet rules only, never printed as an allergen
 );
 
 CREATE TABLE ingredient_allergens (

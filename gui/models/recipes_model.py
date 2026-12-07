@@ -104,7 +104,9 @@ class RecipesModel(QAbstractTableModel):
             r.setdefault('TagIds', set())
             r['TagNames'] = [name for tid, name, _c in tag_order if tid in r['TagIds']]
             r['TagColors'] = {name: color for tid, name, color in tag_order if tid in r['TagIds']}
-            r['Diets'] = diets.diets_for(r['Allergens'], r['PerServing'], facility=r['FacilityAllergens'])
+            r.setdefault('Markers', [])
+            r['Diets'] = diets.diets_for(r['Allergens'], r['PerServing'], facility=r['FacilityAllergens'],
+                                         markers=r['Markers'])
             r['FoodCostPct'] = food_cost_pct(r.get('CostRaw'), r.get('MenuPrice'))
             r['Archived'] = r.get('Status') == 'archived'
             r['SearchText'] = ' '.join(

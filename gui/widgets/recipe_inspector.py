@@ -290,6 +290,7 @@ class RecipeInspector(QScrollArea):
         self._fill_components(rid)
         sources = db.get_recipe_allergen_sources(rid)
         facility = db.get_recipe_allergen_sources(rid, facility=True)
+        markers = db.get_recipe_allergen_sources(rid, markers=True)
         self._fill_diets(row)
         lines = [f'{a} <span style="color: {_MUTED}">— {", ".join(src)}</span>' for a, src in sources]
         if facility:
@@ -297,6 +298,11 @@ class RecipeInspector(QScrollArea):
                          f' letter-spacing: 1px;">FACILITY</span>')
             lines += [f'<span style="color: #8a4a00">{a}</span> <span style="color: {_MUTED}">— '
                       f'{", ".join(src)}</span>' for a, src in facility]
+        if markers:
+            # Not allergens: here to say why a diet (Vegan…) doesn't fit.
+            lines.append(f'<span style="color: {_MUTED}; font-size: 11px; font-weight: 600;'
+                         f' letter-spacing: 1px;">DIET MARKERS</span>')
+            lines += [f'<span style="color: {_MUTED}">{a} — {", ".join(src)}</span>' for a, src in markers]
         self.allergens.setText('<br>'.join(lines) if lines else f'<span style="color: {_MUTED}">None</span>')
         self._fit()
 

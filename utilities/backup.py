@@ -606,7 +606,12 @@ class _Merger:
     def allergens(self):
         have = self.index('allergens', 'name')
         self.maps['allergens'] = m = {}
+        # Diet markers in a backup from before markers existed were seeded
+        # by migrating it, not made by the user: leave them out.
+        seeded_markers = 'seeded_markers' not in self.src_had['markers']
         for row in self.src_rows('allergens', 'COALESCE(sortOrder, id), id'):
+            if seeded_markers and row.get('kind') == 'marker':
+                continue
             key = _norm(row['name'])
             if key in have:
                 m[row['id']] = have[key]

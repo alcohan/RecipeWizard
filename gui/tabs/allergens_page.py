@@ -1,6 +1,12 @@
-'''Configure › Allergens: the allergen list ingredients are tagged with.
+'''Configure › Allergens: the allergens ingredients are tagged with, and
+the diet markers.
 
-The order here is the order allergens appear everywhere (checkbox
+Allergens are printed (recipe sheets, Contains) and filtered on. Diet
+markers (Honey, Gelatin…) are tagged on ingredients the same way but
+only diet rules read them: a dressing with honey misses Vegan without
+being called "Meat". Names are unique across both lists.
+
+The order of each list is the order it appears everywhere (checkbox
 grids, inspector, Free from); drag to reorder. Double-click or F2 to
 rename. Each row says how many ingredients and recipes have it and
 which diets exclude it. Deleting one clears it from ingredients and
@@ -18,6 +24,12 @@ from gui.widgets import config_kit as kit
 
 
 _USAGE = Qt.UserRole + 1
+
+# kind -> (heading, note, noun for new rows and messages)
+_KINDS = {
+    'allergen': ('Allergens', 'Drag to reorder', 'allergen'),
+    'marker': ('Diet markers', 'For diet rules only (Diets). Never printed as allergens.', 'diet marker'),
+}
 
 
 class _UsageDelegate(QStyledItemDelegate):
@@ -39,18 +51,22 @@ class _UsageDelegate(QStyledItemDelegate):
         painter.restore()
 
 
-class AllergensPage(QWidget):
+class _KindList(QWidget):
+    '''One list (allergens or diet markers) with its own + and Delete.'''
     changed = Signal()
 
-    def __init__(self, parent=None):
+    def __init__(self, kind, parent=None):
         super().__init__(parent)
+        self.kind = kind
+        heading, note, self._noun = _KINDS[kind]
         self._rows = []
-        new_btn = kit.button('+ New allergen')
-        new_btn.clicked.connect(lambda: self.new_allergen())
+        self._all_names = {}    # id -> name across both kinds (names are unique)
+        new_btn = kit.button(f'+ New {self._noun}')
+        new_btn.clicked.connect(lambda: self.new_row())
         self.delete_btn = kit.button('Delete…', danger=True)
         self.delete_btn.clicked.connect(lambda: self.delete_current())
         head = QHBoxLayout()
-        head.addWidget(kit.heading('Allergens'))
+        head.addWidget(kit.heading(heading))
         head.addStretch()
         head.addWidget(new_btn)
 
@@ -70,23 +86,19 @@ class AllergensPage(QWidget):
         foot.addStretch()
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(28, 20, 28, 28)
+        layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(12)
         layout.addLayout(head)
-        layout.addWidget(kit.note('Drag to reorder'))
+        layout.addWidget(kit.note(note))
         layout.addWidget(self.list, stretch=1)
         layout.addLayout(foot)
-
-        self._emit_timer = QTimer(self)
-        self._emit_timer.setSingleShot(True)
-        self._emit_timer.setInterval(300)
-        self._emit_timer.timeout.connect(self.changed.emit)
-        self.refresh()
 
     def refresh(self, select_id=None):
         current = self.current()
         select_id = select_id or (current['id'] if current else None)
-        self._rows = db.get_allergen_usage()
+        everything = db.get_allergen_usage()
+        self._all_names = {r['id']: r['name'] for r in everything}
+        self._rows = [r for r in everything if (r.get('kind') or 'allergen') == self.kind]
         excluded_by = {}
         for d in db.get_diets():
             for aid in d['allergen_ids']:
@@ -106,7 +118,6 @@ class AllergensPage(QWidget):
             item.setToolTip(tip)
             item.setData(_USAGE, ' · '.join(bits))
             self.list.addItem(item)
-            item.setText(f"{r['name']}")
         self.list.blockSignals(False)
         row = next((i for i, r in enumerate(self._rows) if r['id'] == select_id), 0 if self._rows else -1)
         self.list.setCurrentRow(row)
@@ -119,40 +130,44 @@ class AllergensPage(QWidget):
     def _sync_buttons(self):
         self.delete_btn.setEnabled(self.current() is not None)
 
+    def _taken(self, but=None):
+        return {n.lower() for i, n in self._all_names.items() if i != but}
+
     def _on_renamed(self, item):
         aid = item.data(Qt.UserRole)
         row = next(r for r in self._rows if r['id'] == aid)
         name = item.text().strip()
-        taken = {r['name'].lower() for r in self._rows if r['id'] != aid}
-        if not name or name.lower() in taken:
+        if not name or name.lower() in self._taken(but=aid):
             self.list.blockSignals(True)
             item.setText(row['name'])
             self.list.blockSignals(False)
             if name:
-                QMessageBox.information(self, 'Allergen name', f'There is already an allergen called “{name}”.')
+                QMessageBox.information(self, 'Name taken',
+                                        f'There is already an allergen or diet marker called “{name}”.')
             return
         if name != row['name']:
             db.rename_allergen(aid, name)
-            row['name'] = name
-            self._emit_timer.start()
+            row['name'] = self._all_names[aid] = name
+            self.changed.emit()
 
     def _on_reordered(self, *_args):
         ids = [self.list.item(i).data(Qt.UserRole) for i in range(self.list.count())]
         db.reorder_allergens(ids)
         by_id = {r['id']: r for r in self._rows}
         self._rows = [by_id[i] for i in ids]
-        self._emit_timer.start()
+        self.changed.emit()
 
-    def new_allergen(self, name=None):
-        taken = {r['name'].lower() for r in self._rows}
+    def new_row(self, name=None):
+        taken = self._taken()
         if name is None:
-            name, n = 'New allergen', 2
+            base = f'New {self._noun}'
+            name, n = base, 2
             while name.lower() in taken:
-                name, n = f'New allergen {n}', n + 1
-        new_id = db.create_allergen(name)
+                name, n = f'{base} {n}', n + 1
+        new_id = db.create_allergen(name, kind=self.kind)
         self.refresh(select_id=new_id)
         self.list.editItem(self.list.currentItem())
-        self._emit_timer.start()
+        self.changed.emit()
         return new_id
 
     def delete_current(self, confirm=True):
@@ -168,9 +183,58 @@ class AllergensPage(QWidget):
         msg = f'Delete “{r["name"]}”?'
         if used:
             msg += ' It will be removed from ' + ' and '.join(used) + '.'
-        if confirm and QMessageBox.question(self, 'Delete allergen', msg, QMessageBox.Yes | QMessageBox.No,
+        if confirm and QMessageBox.question(self, f'Delete {self._noun}', msg, QMessageBox.Yes | QMessageBox.No,
                                             QMessageBox.No) != QMessageBox.Yes:
             return
         db.delete_allergen(r['id'])
         self.refresh()
+        self.changed.emit()
+
+
+class AllergensPage(QWidget):
+    changed = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.allergens = _KindList('allergen')
+        self.markers = _KindList('marker')
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(28, 20, 28, 28)
+        layout.setSpacing(28)
+        layout.addWidget(self.allergens, stretch=3)
+        layout.addWidget(self.markers, stretch=2)
+
+        self._emit_timer = QTimer(self)
+        self._emit_timer.setSingleShot(True)
+        self._emit_timer.setInterval(300)
+        self._emit_timer.timeout.connect(self.changed.emit)
+        for section in (self.allergens, self.markers):
+            section.changed.connect(self._on_section_changed)
+        self.refresh()
+
+    def _on_section_changed(self):
+        # A rename in one list changes which names the other may take.
+        other = self.markers if self.sender() is self.allergens else self.allergens
+        other.refresh()
         self._emit_timer.start()
+
+    def refresh(self, select_id=None):
+        self.allergens.refresh(select_id)
+        self.markers.refresh(select_id)
+
+    # The allergens list, for callers and tests that drive the page.
+    @property
+    def list(self):
+        return self.allergens.list
+
+    def current(self):
+        return self.allergens.current()
+
+    def new_allergen(self, name=None):
+        return self.allergens.new_row(name)
+
+    def new_marker(self, name=None):
+        return self.markers.new_row(name)
+
+    def delete_current(self, confirm=True):
+        self.allergens.delete_current(confirm)

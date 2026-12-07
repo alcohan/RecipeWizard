@@ -74,6 +74,14 @@ class DietsPage(QWidget):
         self.strict_box.setStyleSheet(f'QCheckBox {{ color: {kit.KALE}; spacing: 8px; font-weight: 600; }}')
         self.strict_box.toggled.connect(lambda _on: self._on_strict())
         al.addWidget(self.strict_box)
+        # Diet markers (Honey…): excluded like allergens, never printed.
+        self._marker_head = kit.subheading('Excludes diet markers')
+        al.addSpacing(6)
+        al.addWidget(self._marker_head)
+        self._marker_grid = QGridLayout()
+        self._marker_grid.setHorizontalSpacing(16)
+        self._marker_grid.setVerticalSpacing(6)
+        al.addLayout(self._marker_grid)
 
         nutrient_card, nl = kit.card()
         nl.addWidget(kit.subheading('Nutrient rule'))
@@ -162,27 +170,34 @@ class DietsPage(QWidget):
         self._show_current(row)
 
     def _build_allergen_boxes(self):
+        '''One checkbox per allergen, then per diet marker; both save to
+        the diet's exclusions.'''
         allergens = db.get_all_allergen_rows()
-        if [(a['id'], literal(a['name'])) for a in allergens] == [(k, b.text()) for k, b in self._boxes.items()]:
+        markers = db.get_all_allergen_rows('marker')
+        wanted = [(a['id'], literal(a['name'])) for a in allergens + markers]
+        if wanted == [(k, b.text()) for k, b in self._boxes.items()]:
             return
-        while self._allergen_grid.count():
-            w = self._allergen_grid.takeAt(0).widget()
-            if w is not None:
-                w.deleteLater()
+        for grid in (self._allergen_grid, self._marker_grid):
+            while grid.count():
+                w = grid.takeAt(0).widget()
+                if w is not None:
+                    w.deleteLater()
         self._boxes = {}
-        for i, a in enumerate(allergens):
-            cb = QCheckBox(literal(a['name']))
-            cb.setStyleSheet(f'QCheckBox {{ color: {kit.KALE}; spacing: 8px; }}')
-            cb.toggled.connect(lambda _on: self._on_allergens())
-            self._allergen_grid.addWidget(cb, i // 3, i % 3)
-            self._boxes[a['id']] = cb
+        for grid, rows in ((self._allergen_grid, allergens), (self._marker_grid, markers)):
+            for i, a in enumerate(rows):
+                cb = QCheckBox(literal(a['name']))
+                cb.setStyleSheet(f'QCheckBox {{ color: {kit.KALE}; spacing: 8px; }}')
+                cb.toggled.connect(lambda _on: self._on_allergens())
+                grid.addWidget(cb, i // 3, i % 3)
+                self._boxes[a['id']] = cb
+        self._marker_head.setVisible(bool(markers))
 
     def _menu_rows(self):
         return [r for r in self._model.rows() if not r.get('Archived')]
 
     def _fit_count(self, d):
         return sum(1 for r in self._menu_rows()
-                   if diets.fits(d, r['Allergens'], r['PerServing'], r.get('FacilityAllergens')))
+                   if diets.fits(d, r['Allergens'], r['PerServing'], r.get('FacilityAllergens'), r.get('Markers')))
 
     def _item_text(self, d):
         n = self._fit_count(d)
@@ -223,7 +238,7 @@ class DietsPage(QWidget):
     def _sync_fit(self, d):
         rows = self._menu_rows()
         fit = [r['Name'] for r in rows
-               if diets.fits(d, r['Allergens'], r['PerServing'], r.get('FacilityAllergens'))]
+               if diets.fits(d, r['Allergens'], r['PerServing'], r.get('FacilityAllergens'), r.get('Markers'))]
         sample = ', '.join(sorted(fit, key=str.lower)[:5]) + ('…' if len(fit) > 5 else '')
         self.fit_label.setText(f'<b>Fits {len(fit)} of {len(rows)} recipes on the menu</b>'
                                + (f'<br><span style="color: {kit.MUTED}">{sample}</span>' if fit else ''))

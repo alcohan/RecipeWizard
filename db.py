@@ -109,13 +109,17 @@ def get_ingredient_library(change_days=90):
                WHERE sr.to_ingredient = i.Id OR sr.from_ingredient = i.Id) AS ScenarioUses
             , (SELECT group_concat(name, ', ') FROM (
                  SELECT a.name FROM ingredient_allergens ia
-                 JOIN allergens a ON a.id = ia.allergen_id
+                 JOIN allergens a ON a.id = ia.allergen_id AND a.kind = 'allergen'
                  WHERE ia.ingredient_id = i.Id AND ia.facility = 0 ORDER BY a.sortOrder, a.id)) AS Allergens
             , (SELECT group_concat(name, ', ') FROM (
                  SELECT a.name FROM ingredient_allergens ia
-                 JOIN allergens a ON a.id = ia.allergen_id
+                 JOIN allergens a ON a.id = ia.allergen_id AND a.kind = 'allergen'
                  WHERE ia.ingredient_id = i.Id AND ia.facility = 1 ORDER BY a.sortOrder, a.id))
                 AS FacilityAllergens
+            , (SELECT group_concat(name, ', ') FROM (
+                 SELECT a.name FROM ingredient_allergens ia
+                 JOIN allergens a ON a.id = ia.allergen_id AND a.kind = 'marker'
+                 WHERE ia.ingredient_id = i.Id ORDER BY a.sortOrder, a.id)) AS Markers
         FROM Ingredients i
         LEFT JOIN cat c ON c.ingredient_id = i.Id
         LEFT JOIN ranked cur ON cur.ingredient_id = i.Id AND cur.rn = 1
@@ -173,13 +177,23 @@ def set_ingredient_allergens(ingredient_id, allergen_ids, facility_ids=()):
     '''Replace the ingredient's allergens: `allergen_ids` it contains,
     `facility_ids` only made in a facility that also handles them.'''
     facility = set(facility_ids) - set(allergen_ids)
-    query('DELETE FROM ingredient_allergens WHERE ingredient_id=?', (ingredient_id,))
+    query("DELETE FROM ingredient_allergens WHERE ingredient_id=?"
+          " AND allergen_id IN (SELECT id FROM allergens WHERE kind = 'allergen')", (ingredient_id,))
     for aid in allergen_ids:
         query('INSERT INTO ingredient_allergens (ingredient_id, allergen_id, facility) VALUES (?, ?, 0)',
               (ingredient_id, aid))
     for aid in sorted(facility):
         query('INSERT INTO ingredient_allergens (ingredient_id, allergen_id, facility) VALUES (?, ?, 1)',
               (ingredient_id, aid))
+
+
+def set_ingredient_markers(ingredient_id, marker_ids):
+    '''Replace the ingredient's diet markers (Honey, Gelatin...).'''
+    query("DELETE FROM ingredient_allergens WHERE ingredient_id=?"
+          " AND allergen_id IN (SELECT id FROM allergens WHERE kind = 'marker')", (ingredient_id,))
+    for mid in marker_ids:
+        query('INSERT INTO ingredient_allergens (ingredient_id, allergen_id, facility) VALUES (?, ?, 0)',
+              (ingredient_id, mid))
 
 
 def _nutrition_params(values):
@@ -1526,7 +1540,7 @@ def get_tags(kind=None):
         (kind,),
     )['data']
 
-def get_ingredient_allergens(ingredient_id):
+def get_ingredient_allergens(ingredient_id, kind='allergen'):
     '''
     Per-allergen rows for one ingredient: `checked` when the ingredient
     contains it, `facility` when it's only a facility warning.
@@ -1542,9 +1556,10 @@ def get_ingredient_allergens(ingredient_id):
                 WHERE ia.allergen_id = a.id AND ia.ingredient_id = ? AND ia.facility = 1
             ) THEN 1 ELSE 0 END AS facility
         FROM allergens a
+        WHERE a.kind = ?
         ORDER BY a.sortOrder, a.id;
     '''
-    return query(sql, (ingredient_id, ingredient_id))['data']
+    return query(sql, (ingredient_id, ingredient_id, kind))['data']
 
 def modify_ingredient_allergen(ingredient_id, allergen_id, state):
     if state:
@@ -1570,19 +1585,33 @@ def get_recipe_facility_allergens(recipe_id):
     return [row['name'] for row in rows]
 
 
-def get_recipe_allergen_sources(recipe_id, facility=False):
+def get_recipe_allergen_sources(recipe_id, facility=False, markers=False):
     '''[(allergen, [component names])] for the editor's rolled-up
     allergen list: each allergen in the recipe's tree and the direct
     components that bring it in (an ingredient, or a sub-recipe whose
     tree contains it). Canonical allergen order. With `facility`, the
-    facility-only warnings instead.'''
-    if facility:
+    facility-only warnings instead; with `markers`, the diet markers.'''
+    if markers:
         sql = '''
         SELECT a.name AS allergen, COALESCE(r.Name, i.Name) AS source
         FROM Connections c
         LEFT JOIN Ingredients i ON i.Id = c.ChildIngredient
         LEFT JOIN Recipes r ON r.Id = c.ChildRecipe
-        JOIN allergens a ON a.id IN (
+        JOIN allergens a ON a.kind = 'marker' AND a.id IN (
+            SELECT allergen_id FROM ingredient_allergens WHERE ingredient_id = c.ChildIngredient
+            UNION
+            SELECT allergen_id FROM RecipeMarkers WHERE recipe_id = c.ChildRecipe
+        )
+        WHERE c.ParentRecipe = ?
+        ORDER BY a.sortOrder, a.id, c.SortOrder;
+    '''
+    elif facility:
+        sql = '''
+        SELECT a.name AS allergen, COALESCE(r.Name, i.Name) AS source
+        FROM Connections c
+        LEFT JOIN Ingredients i ON i.Id = c.ChildIngredient
+        LEFT JOIN Recipes r ON r.Id = c.ChildRecipe
+        JOIN allergens a ON a.kind = 'allergen' AND a.id IN (
             SELECT allergen_id FROM ingredient_allergens WHERE ingredient_id = c.ChildIngredient AND facility = 1
             UNION
             SELECT allergen_id FROM RecipeFacilityAllergens WHERE recipe_id = c.ChildRecipe
@@ -1597,7 +1626,7 @@ def get_recipe_allergen_sources(recipe_id, facility=False):
         FROM Connections c
         LEFT JOIN Ingredients i ON i.Id = c.ChildIngredient
         LEFT JOIN Recipes r ON r.Id = c.ChildRecipe
-        JOIN allergens a ON a.id IN (
+        JOIN allergens a ON a.kind = 'allergen' AND a.id IN (
             SELECT allergen_id FROM ingredient_allergens WHERE ingredient_id = c.ChildIngredient AND facility = 0
             UNION
             SELECT allergen_id FROM RecipeAllergens WHERE recipe_id = c.ChildRecipe
@@ -1632,7 +1661,8 @@ def get_component_allergen_maps():
     add-component picker to say which allergens an addition is new.'''
     ingredients, recipes = {}, {}
     for r in query('SELECT ia.ingredient_id AS id, a.name FROM ingredient_allergens ia'
-                   ' JOIN allergens a ON a.id = ia.allergen_id WHERE ia.facility = 0;')['data']:
+                   " JOIN allergens a ON a.id = ia.allergen_id AND a.kind = 'allergen'"
+                   ' WHERE ia.facility = 0;')['data']:
         ingredients.setdefault(r['id'], set()).add(r['name'])
     for r in query('SELECT recipe_id AS id, name FROM RecipeAllergens;')['data']:
         recipes.setdefault(r['id'], set()).add(r['name'])
@@ -1642,13 +1672,13 @@ def get_component_allergen_maps():
 def get_all_allergens():
     '''All allergen names in canonical display order (allergens.sortOrder,
     id). Used by the facet pane to render Free-From chips.'''
-    rows = query('SELECT name FROM allergens ORDER BY sortOrder, id;')['data']
+    rows = query("SELECT name FROM allergens WHERE kind = 'allergen' ORDER BY sortOrder, id;")['data']
     return [row['name'] for row in rows]
 
 
-def get_all_allergen_rows():
-    '''[{id, name}] in canonical order.'''
-    return query('SELECT id, name FROM allergens ORDER BY sortOrder, id;')['data']
+def get_all_allergen_rows(kind='allergen'):
+    '''[{id, name}] in canonical order; kind 'marker' for diet markers.'''
+    return query('SELECT id, name FROM allergens WHERE kind = ? ORDER BY sortOrder, id;', (kind,))['data']
 
 
 def get_all_recipe_allergens():
@@ -1688,6 +1718,7 @@ def get_recipe_library_extras():
             'IsSubRecipe': bool(r['IsSubRecipe']),
             'Allergens': [],
             'FacilityAllergens': [],
+            'Markers': [],
             'CategoryIds': set(),
             'TagIds': set(),
         }
@@ -1703,6 +1734,12 @@ def get_recipe_library_extras():
         ORDER BY rf.recipe_id, a.sortOrder, a.id;''')['data']:
         if r['rid'] in out and r['name'] not in out[r['rid']]['FacilityAllergens']:
             out[r['rid']]['FacilityAllergens'].append(r['name'])
+    for r in query('''
+        SELECT rm.recipe_id AS rid, a.name FROM RecipeMarkers rm
+        JOIN allergens a ON a.id = rm.allergen_id
+        ORDER BY rm.recipe_id, a.sortOrder, a.id;''')['data']:
+        if r['rid'] in out and r['name'] not in out[r['rid']]['Markers']:
+            out[r['rid']]['Markers'].append(r['name'])
     for r in query('''
         SELECT DISTINCT e.recipe_id AS rid, itm.tag_id
         FROM recipe_ingredients_expanded e
@@ -1799,18 +1836,23 @@ def get_allergen_usage():
     '''Allergens in order with how many ingredients and recipes have
     each: [{id, name, Ingredients, Recipes}].'''
     return query('''
-        SELECT a.id, a.name,
+        SELECT a.id, a.name, a.kind,
                (SELECT COUNT(*) FROM ingredient_allergens ia WHERE ia.allergen_id = a.id AND ia.facility = 0)
                    AS Ingredients,
                (SELECT COUNT(*) FROM ingredient_allergens ia WHERE ia.allergen_id = a.id AND ia.facility = 1)
                    AS Facility,
-               (SELECT COUNT(DISTINCT recipe_id) FROM RecipeAllergens ra WHERE ra.allergen_id = a.id) AS Recipes
+               (SELECT COUNT(DISTINCT x.recipe_id) FROM (
+                    SELECT recipe_id, allergen_id FROM RecipeAllergens
+                    UNION ALL SELECT recipe_id, allergen_id FROM RecipeMarkers) x
+                WHERE x.allergen_id = a.id) AS Recipes
         FROM allergens a ORDER BY a.sortOrder, a.id;''')['data']
 
 
-def create_allergen(name):
+def create_allergen(name, kind='allergen'):
+    '''kind 'marker' makes a diet marker (diet rules only, never printed).'''
     nxt = query('SELECT COALESCE(MAX(sortOrder), 0) + 1 AS n FROM allergens;', one=True)['n']
-    return query('INSERT INTO allergens (name, sortOrder) VALUES (?, ?);', (name, nxt))['lastrowid']
+    return query('INSERT INTO allergens (name, sortOrder, kind) VALUES (?, ?, ?);',
+                 (name, nxt, kind))['lastrowid']
 
 
 def rename_allergen(allergen_id, name):
@@ -2267,7 +2309,8 @@ def recipe_print_data(recipe_id):
                      WHERE ra.recipe_id = c.ChildRecipe ORDER BY a.sortOrder, a.id))
                ELSE
                  (SELECT group_concat(name, ', ') FROM
-                   (SELECT a.name FROM ingredient_allergens ia JOIN allergens a ON a.id = ia.allergen_id
+                   (SELECT a.name FROM ingredient_allergens ia
+                     JOIN allergens a ON a.id = ia.allergen_id AND a.kind = 'allergen'
                      WHERE ia.ingredient_id = c.ChildIngredient AND ia.facility = 0 ORDER BY a.sortOrder, a.id))
                END AS Allergens
              , CASE WHEN c.ChildRecipe IS NOT NULL THEN
@@ -2276,7 +2319,8 @@ def recipe_print_data(recipe_id):
                      WHERE rf.recipe_id = c.ChildRecipe ORDER BY a.sortOrder, a.id))
                ELSE
                  (SELECT group_concat(name, ', ') FROM
-                   (SELECT a.name FROM ingredient_allergens ia JOIN allergens a ON a.id = ia.allergen_id
+                   (SELECT a.name FROM ingredient_allergens ia
+                     JOIN allergens a ON a.id = ia.allergen_id AND a.kind = 'allergen'
                      WHERE ia.ingredient_id = c.ChildIngredient AND ia.facility = 1 ORDER BY a.sortOrder, a.id))
                END AS FacilityAllergens
         FROM Connections c
@@ -2321,7 +2365,9 @@ def recipe_print_data(recipe_id):
                    'SatFat': n['SatFatGrams'], 'Sodium': n['SodiumMilligrams'],
                    'Cholesterol': n['CholesterolMilligrams']}
     rules = get_diets()
-    fit = set(diets.diets_for(present, per_serving, rules, facility))
+    markers = [r['name'] for r in query('SELECT name FROM RecipeMarkers WHERE recipe_id = ?;',
+                                        (recipe_id,))['data']]
+    fit = set(diets.diets_for(present, per_serving, rules, facility, markers))
     return {
         'id': recipe_id,
         'name': info['Name'],
