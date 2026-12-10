@@ -248,3 +248,107 @@ def test_startup_does_nothing_when_signed_out(qapp, service, tmp_path):
     _connected(qapp, service, tmp_path)
     service.fake_auth.sign_out()
     assert _startup(tmp_path, service) is None
+
+
+# --- conflicts and polish (slice 4) ----------------------------------------------
+
+def _add_recipe(path, name):
+    import sqlite3
+    con = sqlite3.connect(path)
+    con.execute("INSERT INTO Recipes (Name, Unit, OutputQty) VALUES (?, 'ea', 1);", (name,))
+    con.commit()
+    con.close()
+
+
+def _diverged(qapp, service, tmp_path, lib):
+    '''Published by me, then by Bea; meanwhile a recipe of mine here.'''
+    _connected(qapp, service, tmp_path, editing=True)
+    service.publish(lambda p, e: None)
+    wait(qapp, service)
+    service.stop_editing()
+    wait(qapp, service)
+    bea = _other(service, tmp_path, lib.path)
+    bea.pull()
+    bea.start_editing()
+    _add_recipe(bea.db_path, 'Greek')
+    bea.publish()
+    bea.stop_editing()
+    _add_recipe(lib.path, 'Mine')
+    return bea
+
+
+def test_combine_keeps_theirs_and_adds_mine(qapp, service, tmp_path, lib):
+    import sqlite3
+    _diverged(qapp, service, tmp_path, lib)
+    service.start_editing(lambda r, e: None)
+    wait(qapp, service)
+    assert service.status.state == sync.DIVERGED
+    got = []
+    service.combine(lambda r, e: got.append((r, e)))
+    wait(qapp, service)
+    (report, saved), error = got[0]
+    assert error is None and os.path.isfile(saved)
+    assert 'Mine' in report.added['recipes']
+    names = {r[0] for r in sqlite3.connect(lib.path).execute('SELECT Name FROM Recipes')}
+    assert {'Greek', 'Mine'} <= names
+    assert service.status.state == sync.DIRTY          # combined, not yet published
+    service.publish(lambda p, e: got.append(e))
+    wait(qapp, service)
+    assert got[-1] is None and service.status.state == sync.UP_TO_DATE
+
+
+def _clicking(monkeypatch, label, seen):
+    from PySide6.QtWidgets import QMessageBox
+
+    def exec_(box):
+        seen.append([b.text() for b in box.buttons()])
+        seen.append(box.defaultButton().text())
+        next(b for b in box.buttons() if b.text() == label).click()
+        return 0
+
+    monkeypatch.setattr(QMessageBox, 'exec', exec_)
+
+
+def test_conflict_choices(qapp, monkeypatch):
+    from gui.dialogs import sync_conflict
+    status = sync.Status(sync.DIVERGED, True, {'published_by': 'Bea', 'published_at': '2026-12-10T15:30:00Z'})
+    changes = sync.Changes(recipes=['Mine'])
+    seen = []
+    _clicking(monkeypatch, 'Combine', seen)
+    assert sync_conflict.ask(None, status, True, changes) == sync_conflict.COMBINE
+    assert set(seen[0]) == {'Combine', 'Take theirs', 'Keep mine', 'Not now'} and seen[1] == 'Not now'
+    seen.clear()
+    _clicking(monkeypatch, 'Get the new version', seen)
+    assert sync_conflict.ask(None, status, False, changes) == sync_conflict.THEIRS
+    assert set(seen[0]) == {'Get the new version', 'Not now'}
+    _clicking(monkeypatch, 'Not now', [])
+    assert sync_conflict.ask(None, status, True, changes) is None
+
+
+def test_health_card_follows_the_shared_library(qapp, service, tmp_path):
+    from gui.tabs.library_health_tab import LibraryHealthTab
+    tab = LibraryHealthTab(shared=service)
+    _connected(qapp, service, tmp_path)                  # before the page is ever built
+    qapp.processEvents()
+    assert not tab.shared_card.isWindow() and not tab.shared_card.isVisible()
+    tab.refresh()
+    assert tab.shared_card.isVisibleTo(tab)
+    assert 'Test library' in tab.shared_card.lines.text()
+    tab.refresh()                                        # survives a rebuild
+    assert tab.shared_card.isVisibleTo(tab) and 'Nothing published' in tab.shared_card.lines.text()
+
+
+def test_opening_another_library_asks_first(qapp, service, tmp_path, monkeypatch):
+    import dataclasses
+    from PySide6.QtWidgets import QMessageBox
+    from gui.tabs.shared_library_page import SharedLibraryPage
+    _connected(qapp, service, tmp_path)
+    page = SharedLibraryPage(service)
+    other = str(tmp_path / 'other.rwshare')
+    cf.write_connection(dataclasses.replace(CONN, drive_id='D2', label='Other'), other)
+    asked = []
+    monkeypatch.setattr(QMessageBox, 'question', lambda *a, **k: asked.append(a[2]) or QMessageBox.Cancel)
+    page.open_path(other)
+    assert asked == ['Switch from Test library to Other?'] and service.connection == CONN
+    page.open_path(str(tmp_path / 'lib.rwshare'))          # the same library: nothing to ask
+    assert len(asked) == 1 and 'Already connected' in page.message.text()

@@ -190,8 +190,25 @@ class SharedLibraryPage(QWidget):
     def _on_open_file(self):
         path, _ = QFileDialog.getOpenFileName(
             self, 'Open Connection File', '', f'RecipeWizard connection (*{cf.EXTENSION})')
-        if not path:
-            return
+        if path:
+            self.open_path(path)
+
+    def open_path(self, path):
+        '''Connect with connection file `path` (also from a double-click).'''
+        if self.service.connected and not self.service.busy:
+            try:
+                conn = cf.read_connection(path)
+            except cf.ConnectionFileError:
+                conn = None              # connect_file below says what's wrong
+            if conn == self.service.connection and self.service.account():
+                self._say('Already connected to this library.')
+                return
+            if conn is not None and conn != self.service.connection and not self.service.editing:
+                if QMessageBox.question(
+                        self, 'Shared library',
+                        f'Switch from {self.service.connection.display_name} to {conn.display_name}?',
+                        QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Cancel) != QMessageBox.Yes:
+                    return
         if self.service.editing:
             QMessageBox.information(self, 'Shared library', 'Stop editing first.')
             return

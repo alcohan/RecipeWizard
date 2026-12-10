@@ -1,6 +1,6 @@
 import os
 
-from PySide6.QtCore import QSettings, QUrl
+from PySide6.QtCore import QSettings, QTimer, QUrl
 from PySide6.QtGui import QAction, QDesktopServices, QKeySequence
 from PySide6.QtWidgets import (
     QApplication, QDialog, QFileDialog, QMainWindow, QMessageBox,
@@ -13,7 +13,7 @@ import db
 import setup
 from utilities import backup, sync
 from utilities.cloud.remote import AuthRequired, Offline
-from gui.dialogs import backup_restore
+from gui.dialogs import backup_restore, sync_conflict
 from gui.dialogs.about import AboutDialog
 from gui.dialogs.bulk_image_assign import BulkImageAssignDialog
 from gui.dialogs.ingredient_edit import IngredientEditDialog
@@ -43,7 +43,7 @@ from gui.tabs.suppliers_tab import SuppliersTab
 from gui.tabs.vendor_items_page import VendorItemsPage
 from gui.services.shared_library import SharedLibraryService
 from gui.services.updates import UpdateService
-from gui.tabs.shared_library_page import SharedLibraryPage, when
+from gui.tabs.shared_library_page import SharedLibraryPage
 from gui.widgets.app_header import AppHeader
 from gui.widgets.command_palette import CommandPalette
 from gui.widgets.status_bar import RecipeWizardStatusBar
@@ -84,6 +84,7 @@ class MainWindow(QMainWindow):
         self._close_after_publish = False
         self._publishing_on_close = False
         self._auto_pull_skip = None       # a version that failed to auto-pull; not retried
+        self._conflict_asked = None       # the version last asked about (local changes vs newer)
         self.status_bar.sharedClicked.connect(self._on_shared_chip)
         self.shared.statusChanged.connect(self._on_shared_status)
         self.shared.editingLost.connect(self._on_shared_editing_lost)
@@ -343,7 +344,8 @@ class MainWindow(QMainWindow):
         self.import_formats_page.importRequested.connect(self._on_import_purchases)
         cfg.add_section('import_formats', 'Import formats & history', self.import_formats_page)
         cfg.add_group('Upkeep')
-        self.library_health_tab = LibraryHealthTab()
+        self.library_health_tab = LibraryHealthTab(shared=self.shared)
+        self.library_health_tab.sharedRequested.connect(lambda: self._show_configure('shared'))
         self.library_health_tab.ingredientRequested.connect(self._on_ingredient_edit_by_id)
         self.library_health_tab.newPriceRequested.connect(self._on_ingredient_new_price)
         self.library_health_tab.changed.connect(self._refresh_health_count)
@@ -918,7 +920,7 @@ class MainWindow(QMainWindow):
         # state: (text, attention)
         sync.UP_TO_DATE: ('Shared · Up to date', False),
         sync.BEHIND: ('Newer version · Refresh', True),
-        sync.DIVERGED: ('Shared · Newer version and local changes', True),
+        sync.DIVERGED: ('Newer version · Resolve', True),
         sync.EMPTY: ('Shared · Nothing published', False),
         sync.OFFLINE: ('Shared · Offline', False),
         sync.SIGNED_OUT: ('Shared · Sign in', True),
@@ -932,14 +934,38 @@ class MainWindow(QMainWindow):
         if status is None:
             self.status_bar.set_shared('Shared · Checking…')
             return
-        if status.state == sync.DIRTY:
+        if status.newer_app:
+            text, attention = 'Shared · Update RecipeWizard', True
+        elif status.state == sync.DIRTY:
             text, attention = (('Unpublished changes · Publish', True) if self.shared.editing
                                else ('Shared · Local changes', False))
         else:
             text, attention = self._SHARED_CHIP.get(status.state, ('Shared', False))
         self.status_bar.set_shared(text, attention)
+        if status.newer_app:
+            return
         if status.state == sync.BEHIND:
             self._auto_pull(status)
+        elif status.state == sync.DIVERGED:
+            self._ask_conflict_once(status)
+
+    def _ask_conflict_once(self, status):
+        '''Ask about local changes vs a newer version once per version,
+        when nothing is open; otherwise the chip offers it.'''
+        version = (status.published or {}).get('version')
+        if (version == self._conflict_asked or self.shared.busy
+                or self.recipes_tab.editor_tabs.editors()
+                or QApplication.activeModalWidget() is not None):
+            return
+        self._conflict_asked = version
+
+        def ask():
+            if self.shared.busy:              # something started meanwhile: ask next time
+                self._conflict_asked = None
+            else:
+                self._on_shared_conflict()
+
+        QTimer.singleShot(0, ask)
 
     def _auto_pull(self, status):
         '''A newer version and nothing unpublished here: take it, unless
@@ -967,12 +993,26 @@ class MainWindow(QMainWindow):
     def _on_shared_chip(self):
         status = self.shared.status
         state = status.state if status else None
-        if state == sync.BEHIND or (state == sync.DIVERGED and not self.shared.editing):
+        if status is not None and status.newer_app:
+            self._on_check_updates()
+        elif state == sync.BEHIND:
             self._on_shared_pull()
+        elif state == sync.DIVERGED:
+            self._on_shared_conflict()
         elif state == sync.DIRTY and self.shared.editing:
             self._on_shared_publish()
         else:
             self._show_configure('shared')
+
+    def open_connection_file(self, path):
+        '''A .rwshare opened from Explorer: connect on the Shared
+        library page, and come to the front.'''
+        if self.isMinimized():
+            self.showNormal()
+        self.raise_()
+        self.activateWindow()
+        self._show_configure('shared')
+        self.shared_page.open_path(path)
 
     def _on_shared_editing_lost(self, record):
         who = record.get('name') or record.get('released_by')
@@ -996,6 +1036,7 @@ class MainWindow(QMainWindow):
         box = QMessageBox(QMessageBox.Question, 'Publish Shared Library',
                           f'Publish your changes to {svc.connection.display_name}?', parent=self)
         box.setInformativeText(changes.summary())
+        box.setDetailedText(changes.details())
         publish = box.addButton('Publish', QMessageBox.AcceptRole)
         later = box.addButton('Not now', QMessageBox.RejectRole)
         box.setDefaultButton(later)
@@ -1093,21 +1134,93 @@ class MainWindow(QMainWindow):
                 return
             if status.published is None:
                 return QMessageBox.information(self, title, 'Nothing has been published yet.')
+            if status.newer_app:
+                return self._shared_error(title, sync.NewerApp(status.published.get('app_version')))
+            if status.state == sync.DIVERGED:
+                return self._resolve_conflict(status)
             if status.dirty and QMessageBox.question(
                     self, title,
                     'Replace your local changes with the shared library? Your library is backed up first.',
                     QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Cancel) != QMessageBox.Yes:
                 return
-            if self.shared.pull(pulled):
-                self._hold_for_shared('Shared · Updating…')
+            self._pull_now(title)
 
+        self.shared.check(checked)
+
+    def _pull_now(self, title):
         def pulled(result, error):
             self._release_for_shared()
             if error is not None:
                 return self._shared_error(title, error)
             self.library_replaced()
+            if result and result.get('safety'):
+                QMessageBox.information(self, title, 'Updated. Your changes are in the backup '
+                                        f'{os.path.basename(result["safety"])}.')
+
+        if self.shared.pull(pulled):
+            self._hold_for_shared('Shared · Updating…')
+
+    def _on_shared_conflict(self):
+        '''Local changes and a newer version: check again, then ask.'''
+        title = 'Shared Library'
+        if not self._shared_ready(title):
+            return
+
+        def checked(status, error):
+            if error is not None:
+                return self._shared_error(title, error)
+            if self._shared_unreachable(title, status):
+                return
+            if status.state == sync.DIVERGED:
+                self._resolve_conflict(status)
+            elif status.state == sync.BEHIND:
+                self._on_shared_pull()
+            elif status.state == sync.DIRTY and self.shared.editing:
+                self._on_shared_publish()
 
         self.shared.check(checked)
+
+    def _resolve_conflict(self, status):
+        title = 'Shared Library'
+        if status.newer_app:
+            return self._shared_error(title, sync.NewerApp(status.published.get('app_version')))
+        try:
+            changes = self.shared.lib.changes()
+        except Exception:
+            changes = None
+        choice = sync_conflict.ask(self, status, self.shared.editing, changes)
+        if choice is None:
+            return
+        if choice == sync_conflict.KEEP_MINE:
+            return self._confirm_publish('Publish Shared Library', changes, status)
+        # Theirs and Combine replace the library: open recipes close first.
+        if not self.recipes_tab.close_all_tabs():
+            return
+        if choice == sync_conflict.THEIRS:
+            return self._pull_now(title)
+
+        def combined(result, error):
+            self._release_for_shared()
+            if isinstance(error, sync.CombineFailed):
+                self.library_replaced()         # theirs is here; mine is in the saved backup
+            if error is not None:
+                return self._shared_error(title, error)
+            report, saved = result
+            self.library_replaced()
+            if sync_conflict.confirm_combined(self, self.shared.connection.display_name, report, saved):
+                self.shared.publish(self._published('Publish Shared Library'))
+
+        if self.shared.combine(combined):
+            self._hold_for_shared('Shared · Combining…')
+
+    def _published(self, title):
+        def done(_pointer, error):
+            if isinstance(error, (sync.Behind, sync.Conflict)):
+                # Someone published in the meantime: back to the choice.
+                return self._on_shared_conflict()
+            if error is not None:
+                self._shared_error(title, error)
+        return done
 
     def _on_shared_publish(self):
         title = 'Publish Shared Library'
@@ -1124,39 +1237,37 @@ class MainWindow(QMainWindow):
             status, changes = pair
             if self._shared_unreachable(title, status):
                 return
-            force = False
+            if status.behind and status.dirty:
+                return self._resolve_conflict(status)
             if status.behind:
-                pub = status.published or {}
-                box = QMessageBox(QMessageBox.Warning, title,
-                                  f'{pub.get("published_by") or "Someone"} published a newer version '
-                                  f'({when(pub.get("published_at"))}). Publishing replaces it for everyone; '
-                                  'theirs stays in the version history.', parent=self)
-                keep = box.addButton('Publish mine', QMessageBox.DestructiveRole)
-                box.addButton(QMessageBox.Cancel)
-                box.setDefaultButton(QMessageBox.Cancel)
-                box.exec()
-                if box.clickedButton() is not keep:
-                    return
-                force = True
-            unsaved = sum(e.dirty_count() for e in self.recipes_tab.editor_tabs.editors())
-            text = changes.summary() or 'No changes since the last publish.'
-            if unsaved:
-                text += "\n\nUnsaved edits in open recipes aren't included."
-            box = QMessageBox(QMessageBox.Question, title,
-                              f'Publish to {self.shared.connection.display_name}?', parent=self)
-            box.setInformativeText(text)
-            publish = box.addButton('Publish', QMessageBox.AcceptRole)
-            box.addButton(QMessageBox.Cancel)
-            box.setDefaultButton(QMessageBox.Cancel)
-            box.exec()
-            if box.clickedButton() is publish:
-                self.shared.publish(published, force=force)
-
-        def published(_pointer, error):
-            if error is not None:
-                self._shared_error(title, error)
+                return QMessageBox.information(
+                    self, title, 'Nothing to publish. A newer version is available; Refresh gets it.')
+            self._confirm_publish(title, changes)
 
         self.shared.prepare_publish(prepared)
+
+    def _confirm_publish(self, title, changes, over=None):
+        '''The publish confirmation; `over` is the newer status when
+        publishing mine over theirs (Keep mine).'''
+        unsaved = sum(e.dirty_count() for e in self.recipes_tab.editor_tabs.editors())
+        text = (changes.summary() if changes else '') or 'No changes since the last publish.'
+        if over is not None:
+            who = (over.published or {}).get('published_by') or 'the newer'
+            text += (f"\n\nThis replaces {who}'s version for everyone; "
+                     'theirs stays in the version history.')
+        if unsaved:
+            text += "\n\nUnsaved edits in open recipes aren't included."
+        box = QMessageBox(QMessageBox.Question, title,
+                          f'Publish to {self.shared.connection.display_name}?', parent=self)
+        box.setInformativeText(text)
+        if changes:
+            box.setDetailedText(changes.details())
+        publish = box.addButton('Publish mine' if over is not None else 'Publish', QMessageBox.AcceptRole)
+        box.addButton(QMessageBox.Cancel)
+        box.setDefaultButton(QMessageBox.Cancel)
+        box.exec()
+        if box.clickedButton() is publish:
+            self.shared.publish(self._published(title), force=over is not None)
 
     def _on_reset_clean(self):
         confirm = QMessageBox.warning(

@@ -89,6 +89,13 @@ def main():
     # on Windows.
     app.setOrganizationName('AdrianCohan')
     app.setApplicationName('RecipeWizard')
+    # A double-clicked .rwshare: hand it to the window that's already
+    # open, if there is one, rather than open the library twice.
+    from utilities import file_association
+    from gui.services import single_instance
+    shared_file = file_association.connection_arg(sys.argv)
+    if shared_file and single_instance.send(os.path.abspath(shared_file)):
+        return
     splash = Splash()
     splash.show()
     try:
@@ -97,6 +104,16 @@ def main():
         splash.close()
         QMessageBox.critical(None, 'RecipeWizard', f"RecipeWizard couldn't start.\n\n{exc}")
         raise
+    listener = single_instance.Listener(window)
+    listener.received.connect(window.open_connection_file)
+    listener.listen()
+    if getattr(sys, 'frozen', False):
+        try:
+            file_association.register(sys.executable)
+        except OSError as exc:
+            print(f'Could not register {file_association.EXTENSION} files: {exc}')
+    if shared_file:
+        QTimer.singleShot(0, lambda: window.open_connection_file(os.path.abspath(shared_file)))
     # After the upgrade to portion rules, offer the review once.
     QTimer.singleShot(0, window.show_portion_review_if_new)
     sys.exit(app.exec())

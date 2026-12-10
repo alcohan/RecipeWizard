@@ -213,6 +213,21 @@ def test_clean_only_pull_leaves_local_changes(world):
     assert world.b.check().state == sync.DIVERGED
 
 
+def test_archiving_and_restoring_are_named(world):
+    _published(world)
+    _sql(world.a.db_path, "UPDATE Recipes SET status = 'archived' WHERE Name = 'Cobb';")
+    changes = world.a.changes()
+    assert changes.archived['recipes'] == ['Cobb'] and not changes.recipes
+    assert changes.summary() == '1 recipe archived'
+    assert 'Archived recipes:\n    Cobb' in changes.details()
+    world.a.publish()
+    assert world.a.changes().summary() == ''
+    _sql(world.a.db_path, "UPDATE Recipes SET status = 'active' WHERE Name = 'Cobb';")
+    world.clock.advance(minutes=5)
+    add_recipe(world.a, 'Greek')
+    assert world.a.changes().summary() == '1 recipe edited, 1 recipe restored'
+
+
 def test_pull_survives_restart_migration(world):
     _published(world)
     world.b.pull()
@@ -367,6 +382,7 @@ def test_newer_app_with_unknown_schema_is_blocked(world):
     pointer = _published(world)
     schema = dict(pointer['schema'], tables=pointer['schema']['tables'] + ['future_table'])
     _rewrite_pointer(world, app_version='99.0.0', schema=schema)
+    assert world.b.check().newer_app
     with pytest.raises(sync.NewerApp):
         world.b.pull()
 
@@ -374,6 +390,7 @@ def test_newer_app_with_unknown_schema_is_blocked(world):
 def test_newer_app_with_same_schema_pulls(world):
     _published(world)
     _rewrite_pointer(world, app_version='99.0.0')
+    assert not world.b.check().newer_app
     world.b.pull()
     assert 'Cobb' in recipe_names(world.b.db_path)
 

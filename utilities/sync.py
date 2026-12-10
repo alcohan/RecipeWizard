@@ -150,33 +150,55 @@ class Status:
     editor: dict = None      # someone else holding editor.json (fresh or not)
     editing: bool = False
     error: str = ''
+    newer_app: bool = False  # the published version needs a newer RecipeWizard
 
     @property
     def behind(self):
         return self.state in (BEHIND, DIVERGED)
 
 
+def _count(items, word):
+    return f'{len(items)} {word}{"s" if len(items) != 1 else ""}'
+
+
 @dataclass
 class Changes:
-    recipes: list = field(default_factory=list)
+    recipes: list = field(default_factory=list)       # edited (or added), by name
     ingredients: list = field(default_factory=list)
     other: bool = False
     everything: bool = False     # never pulled or published here: the whole library
+    archived: dict = field(default_factory=dict)      # {'recipes'/'ingredients': [names]}
+    restored: dict = field(default_factory=dict)
 
     def __bool__(self):
-        return bool(self.recipes or self.ingredients or self.other or self.everything)
+        return bool(self.recipes or self.ingredients or self.other or self.everything
+                    or any(self.archived.values()) or any(self.restored.values()))
 
     def summary(self):
-        '''"3 recipes, 1 ingredient", or "Other library changes".'''
+        '''"3 recipes edited, 1 recipe archived", or "Other library changes".'''
         if self.everything:
             return 'Whole library'
         parts = []
-        for items, word in ((self.recipes, 'recipe'), (self.ingredients, 'ingredient')):
-            if items:
-                parts.append(f'{len(items)} {word}{"s" if len(items) != 1 else ""}')
+        for verb, groups in (('edited', {'recipes': self.recipes, 'ingredients': self.ingredients}),
+                             ('archived', self.archived), ('restored', self.restored)):
+            for kind, word in (('recipes', 'recipe'), ('ingredients', 'ingredient')):
+                if groups.get(kind):
+                    parts.append(f'{_count(groups[kind], word)} {verb}')
         if parts:
             return ', '.join(parts)
         return 'Other library changes' if self.other else ''
+
+    def details(self):
+        '''The names behind the summary, one group per line block.'''
+        lines = []
+        for verb, groups in (('Edited', {'recipes': self.recipes, 'ingredients': self.ingredients}),
+                             ('Archived', self.archived), ('Restored', self.restored)):
+            for kind in ('recipes', 'ingredients'):
+                names = groups.get(kind) or []
+                if names:
+                    lines.append(f'{verb} {kind}:')
+                    lines.extend(f'    {n}' for n in names)
+        return '\n'.join(lines)
 
 
 def file_sha(path):
@@ -344,10 +366,37 @@ class SharedLibrary:
                 names[table] = [r[0] for r in con.execute(
                     f'SELECT Name FROM {table} WHERE updated_at > ? ORDER BY Name COLLATE NOCASE;',
                     (since,))]
+            # Archiving and restoring don't touch updated_at: compare
+            # with what was archived at the last pull or publish.
+            archived, restored = {}, {}
+            if self.state.base_archived:
+                for table in ('Recipes', 'Ingredients'):
+                    was = set(self.state.base_archived.get(table) or [])
+                    kind = table.lower()
+                    archived[kind], restored[kind] = [], []
+                    for rid, name, status in con.execute(
+                            f"SELECT Id, Name, COALESCE(status, 'active') FROM {table}"
+                            ' ORDER BY Name COLLATE NOCASE;'):
+                        if status == 'archived' and rid not in was:
+                            archived[kind].append(name)
+                        elif status != 'archived' and rid in was:
+                            restored[kind].append(name)
         finally:
             con.close()
         recipes, ingredients = names['Recipes'], names['Ingredients']
-        return Changes(recipes, ingredients, other=not (recipes or ingredients))
+        changes = Changes(recipes, ingredients, archived=archived, restored=restored)
+        changes.other = not changes
+        return changes
+
+    def _archived_ids(self):
+        uri = pathlib.Path(self.db_path).resolve().as_uri() + '?mode=ro'
+        con = sqlite3.connect(uri, uri=True)
+        try:
+            return {table: [r[0] for r in con.execute(
+                f"SELECT Id FROM {table} WHERE status = 'archived' ORDER BY Id;")]
+                for table in ('Recipes', 'Ingredients')}
+        finally:
+            con.close()
 
     def _save(self):
         connection_file.save_state(self.state, self.state_file)
@@ -357,6 +406,7 @@ class SharedLibrary:
         self.state.base_etag = etag
         self.state.base_content_sha = content or content_sha(self.db_path)
         self.state.base_at = (at or self._now()).strftime('%Y-%m-%d %H:%M:%S')
+        self.state.base_archived = self._archived_ids()
         self._save()
 
     def _safety_backup(self, prefix):
@@ -386,7 +436,13 @@ class SharedLibrary:
             behind = pointer.get('version') != self.state.base_version
             state = {(False, False): UP_TO_DATE, (False, True): BEHIND,
                      (True, False): DIRTY, (True, True): DIVERGED}[(dirty, behind)]
-        return Status(state, dirty, pointer, holder, editing)
+        newer = False
+        if pointer is not None and state in (BEHIND, DIVERGED):
+            try:
+                self._check_app(pointer)
+            except NewerApp:
+                newer = True
+        return Status(state, dirty, pointer, holder, editing, newer_app=newer)
 
     # --- pull --------------------------------------------------------------
 

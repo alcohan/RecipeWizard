@@ -293,6 +293,10 @@ class SharedLibraryService(QObject):
     def pull(self, done, clean_only=False):
         return self._run(lambda: self.lib.pull(clean_only=clean_only), done)
 
+    def combine(self, done):
+        '''done((MergeReport, my snapshot), error).'''
+        return self._run(self.lib.combine, done)
+
     def start_editing(self, done, takeover=False):
         return self._run(lambda: self.lib.start_editing(takeover=takeover), done)
 

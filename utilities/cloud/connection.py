@@ -119,6 +119,7 @@ class SyncState:
     base_content_sha: str = ''  # content_sha() of the library right after that pull/publish
     base_at: str = ''         # UTC, 'YYYY-MM-DD HH:MM:SS' (SQLite datetime('now') form)
     editing: bool = False     # this machine holds editor.json
+    base_archived: dict = field(default_factory=dict)  # {'Recipes'/'Ingredients': [ids archived then]}
     extra: dict = field(default_factory=dict)   # keys from a newer app, kept as they were
 
 

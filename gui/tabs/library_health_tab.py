@@ -11,8 +11,9 @@ Ingredient categories), so Packaging never asks for calories.
     checked without adding a price entry.
   - Duplicate names.
 
-A Backups card lists the backups in the data folder. Built on first
-show and again whenever the main window marks it stale.
+A Backups card lists the backups in the data folder, and when the
+library is shared, a Shared library card says what's published. Built
+on first show and again whenever the main window marks it stale.
 '''
 import os
 from datetime import date, datetime
@@ -67,9 +68,10 @@ def _muted(text):
 class LibraryHealthTab(QWidget):
     ingredientRequested = Signal(int)
     newPriceRequested = Signal(int)
+    sharedRequested = Signal()
     changed = Signal()
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, shared=None):
         super().__init__(parent)
         self._stale = True
         self._show_prices = False
@@ -81,6 +83,13 @@ class LibraryHealthTab(QWidget):
         self._layout = QVBoxLayout(self._container)
         self._layout.setContentsMargins(28, 20, 28, 28)
         self._layout.setSpacing(16)
+        self.shared_card = None
+        if shared is not None:
+            # Parented from the start: a parentless widget that's shown
+            # opens as a window of its own.
+            self.shared_card = SharedCard(shared, self._container)
+            self.shared_card.openRequested.connect(self.sharedRequested)
+            self._layout.addWidget(self.shared_card)
 
         scroll = QScrollArea()
         scroll.setWidget(self._container)
@@ -110,6 +119,8 @@ class LibraryHealthTab(QWidget):
     def refresh(self):
         while self._layout.count():
             w = self._layout.takeAt(0).widget()
+            if w is not None and w is self.shared_card:
+                continue          # kept; it follows the shared library itself
             if w is not None:
                 w.hide()          # deleteLater alone leaves it painted until the next loop
                 w.deleteLater()
@@ -121,6 +132,8 @@ class LibraryHealthTab(QWidget):
             err = QLabel(f'Could not read the library: {exc}')
             err.setStyleSheet(f'color: {kit.WARN}; background: #fbeadb; padding: 8px 12px; border-radius: 8px;')
             self._layout.addWidget(err)
+            if self.shared_card is not None:
+                self._layout.addWidget(self.shared_card)     # still in the page, so back in the layout
             self._layout.addStretch()
             return
         r = self.report
@@ -132,6 +145,8 @@ class LibraryHealthTab(QWidget):
         # Cards with something to fix first, then the all-clear ones.
         for _n, build in sorted(cards, key=lambda c: c[0] == 0):
             self._layout.addWidget(build())
+        if self.shared_card is not None:
+            self._layout.addWidget(self.shared_card)
         self._layout.addWidget(_BackupsCard())
         self._layout.addStretch()
 
@@ -305,3 +320,55 @@ def _list_backups():
     '''Return [(filename, when-string)], newest first.'''
     return [(os.path.basename(path), datetime.fromtimestamp(mtime).strftime('%b %d, %Y %H:%M'))
             for path, mtime in backup.list_backups()]
+
+
+class SharedCard(QFrame):
+    '''The shared library: what's published, by whom, and whether
+    this library is up to date. Hidden when not connected.'''
+
+    openRequested = Signal()
+
+    def __init__(self, service, parent=None):
+        super().__init__(parent)
+        self.service = service
+        self.setObjectName('HealthCard')
+        self.setStyleSheet(f'''
+            QFrame#HealthCard {{ background: #ffffff; border: 1px solid {kit.BORDER}; border-radius: 8px; }}
+            QFrame#HealthCard QLabel {{ background: transparent; border: 0; }}
+        ''')
+        header_row = QHBoxLayout()
+        header_row.setSpacing(8)
+        header_row.addWidget(kit.subheading('Shared library'))
+        header_row.addStretch()
+        open_btn = kit.button('Open')
+        open_btn.clicked.connect(self.openRequested)
+        header_row.addWidget(open_btn)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 12, 16, 16)
+        layout.setSpacing(6)
+        layout.addLayout(header_row)
+        self.lines = QLabel('')
+        self.lines.setTextFormat(Qt.RichText)
+        self.lines.setWordWrap(True)
+        self.lines.setStyleSheet(f'color: {kit.KALE};')
+        layout.addWidget(self.lines)
+        service.statusChanged.connect(lambda _s: self.render())
+        self.render()
+
+    def render(self):
+        from gui.tabs.shared_library_page import status_text, when
+        svc = self.service
+        self.setVisible(svc.connected)
+        if not svc.connected:
+            return
+        status = svc.status
+        rows = [('Library', svc.connection.display_name),
+                ('Status', status_text(status, svc.editing))]
+        pub = status.published if status else None
+        if pub:
+            rows.append(('Published', f'{when(pub.get("published_at"))} by {pub.get("published_by")}'))
+        rows.append(('Editing', 'You' if svc.editing
+                     else (status.editor.get('name') if status and status.editor else 'No one')))
+        self.lines.setText('<br>'.join(
+            f'<span style="color:{kit.MUTED}">{label}</span> &nbsp; {_esc(str(value))}'
+            for label, value in rows))
