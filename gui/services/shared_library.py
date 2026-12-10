@@ -287,11 +287,15 @@ class SharedLibraryService(QObject):
         '''done((status, changes), error): what a publish would send.'''
         return self._run(lambda: (self.lib.check(), self.lib.changes()), done, refresh=False)
 
-    def publish(self, done, force=False):
-        return self._run(lambda: self.lib.publish(force=force), done)
+    def publish(self, done, force=False, replacing=None):
+        return self._run(lambda: self.lib.publish(force=force, replacing=replacing), done)
 
     def pull(self, done, clean_only=False):
         return self._run(lambda: self.lib.pull(clean_only=clean_only), done)
+
+    def combine(self, done):
+        '''done((MergeReport, my snapshot), error).'''
+        return self._run(self.lib.combine, done)
 
     def start_editing(self, done, takeover=False):
         return self._run(lambda: self.lib.start_editing(takeover=takeover), done)

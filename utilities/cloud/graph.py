@@ -47,6 +47,13 @@ def _error_text(resp):
         return resp.reason or f'HTTP {resp.status_code}'
 
 
+def _json(resp):
+    try:
+        return resp.json()
+    except ValueError as exc:
+        raise RemoteError('SharePoint sent an unreadable reply.') from exc
+
+
 class GraphClient:
     '''Requests to Graph with a bearer token from `token_provider()`.
     Maps failures onto the Remote errors.'''
@@ -71,9 +78,9 @@ class GraphClient:
             raise RemoteError('Refused a non-https SharePoint address.')
         for attempt in range(MAX_RETRIES + 1):
             h = dict(headers or {})
-            if auth:
-                h['Authorization'] = f'Bearer {self.token_provider()}'
             try:
+                if auth:      # a token refresh goes over the network too
+                    h['Authorization'] = f'Bearer {self.token_provider()}'
                 resp = self.session.request(method, url, headers=h, timeout=self.timeout, **kwargs)
             except (requests.ConnectionError, requests.Timeout) as exc:
                 raise Offline("Couldn't reach SharePoint.") from exc
@@ -128,7 +135,7 @@ class GraphRemote(Remote):
             params={'$select': 'eTag,size,@microsoft.graph.downloadUrl'})
         if resp.status_code == 304:
             return None
-        return resp.json()
+        return _json(resp)
 
     def read(self, path, if_none_match=None):
         meta = self._meta(path, if_none_match)
@@ -142,8 +149,11 @@ class GraphRemote(Remote):
         part = local_file + '.part'
         try:
             with open(part, 'wb') as fh:
-                for block in resp.iter_content(1 << 20):
-                    fh.write(block)
+                try:
+                    for block in resp.iter_content(1 << 20):
+                        fh.write(block)
+                except requests.RequestException as exc:     # dropped mid-file
+                    raise Offline("Couldn't reach SharePoint.") from exc
             os.replace(part, local_file)
         except BaseException:
             if os.path.exists(part):
@@ -160,7 +170,7 @@ class GraphRemote(Remote):
             resp = self.client.request('GET', url, params=params, ok=(404,))
             if resp.status_code == 404:
                 return []
-            body = resp.json()
+            body = _json(resp)
             names += [v['name'] for v in body.get('value', []) if 'file' in v]
             url, params = body.get('@odata.nextLink'), None
         return sorted(names)
@@ -181,7 +191,7 @@ class GraphRemote(Remote):
         headers['Content-Type'] = 'application/octet-stream'
         resp = self.client.request('PUT', self._item(path) + '/content',
                                    headers=headers, params=params, data=data)
-        return resp.json().get('eTag')
+        return _json(resp).get('eTag')
 
     def upload(self, path, local_file, create_only=False):
         size = os.path.getsize(local_file)
@@ -189,7 +199,7 @@ class GraphRemote(Remote):
             with open(local_file, 'rb') as fh:
                 return self.write(path, fh.read(), create_only=create_only)
         body = {'item': {'@microsoft.graph.conflictBehavior': 'fail' if create_only else 'replace'}}
-        session = self.client.request('POST', self._item(path) + '/createUploadSession', json=body).json()
+        session = _json(self.client.request('POST', self._item(path) + '/createUploadSession', json=body))
         upload_url = session['uploadUrl']
         try:
             with open(local_file, 'rb') as fh:
@@ -210,7 +220,7 @@ class GraphRemote(Remote):
             except RemoteError:
                 pass
             raise
-        return resp.json().get('eTag')
+        return _json(resp).get('eTag')
 
     def delete(self, path):
         self.client.request('DELETE', self._item(path), ok=(404,))

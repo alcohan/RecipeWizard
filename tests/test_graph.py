@@ -276,3 +276,29 @@ def test_upload_url_must_be_https(tmp_path):
     r, _, _ = remote(Resp(200, body={'uploadUrl': 'http://upload'}))
     with pytest.raises(RemoteError, match='non-https'):
         r.upload('versions/v.rwbackup', str(f))
+
+
+def test_network_errors_are_offline(tmp_path):
+    def no_network():
+        raise requests.ConnectionError('no route')
+    client = GraphClient(no_network, session=Session(), sleep=lambda s: None)
+    with pytest.raises(Offline):
+        GraphRemote(client, 'D1', 'R').list('versions')
+
+    class Dropped(Resp):
+        def iter_content(self, _size):
+            yield b'abc'
+            raise requests.exceptions.ChunkedEncodingError('dropped')
+
+    r, _, _ = remote(Dropped(200))
+    out = tmp_path / 'out.bin'
+    with pytest.raises(Offline):
+        r.download('versions/v.rwbackup', str(out))
+    assert not out.exists() and not (tmp_path / 'out.bin.part').exists()
+
+
+def test_unreadable_reply_is_a_remote_error():
+    from utilities.cloud.remote import RemoteError
+    r, _, _ = remote(Resp(200, body=None))
+    with pytest.raises(RemoteError, match='unreadable'):
+        r.list('versions')
