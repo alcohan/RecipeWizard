@@ -117,6 +117,13 @@ class NothingPublished(SyncError):
         super().__init__('Nothing has been published to the shared library yet.')
 
 
+class ChangedHere(SyncError):
+    '''A clean-only pull found local changes made since the check.'''
+
+    def __init__(self):
+        super().__init__('This library changed while refreshing, so it was left as it is.')
+
+
 class CombineFailed(SyncError):
     '''The published version was pulled but adding mine back failed;
     `saved` is my library as it was.'''
@@ -395,10 +402,11 @@ class SharedLibrary:
                 and set(theirs.get('migrations') or []) <= set(here['migrations'])):
             raise NewerApp(version)
 
-    def pull(self, progress=None, safety=True):
+    def pull(self, progress=None, safety=True, clean_only=False):
         '''Replace this library with the published version. When there
         are local changes (and `safety`), they go to a safety backup
-        first. Photos missing here are downloaded.'''
+        first; with `clean_only` they stop the pull (ChangedHere)
+        instead. Photos missing here are downloaded.'''
         pointer, etag = self.published()
         if pointer is None:
             raise NothingPublished()
@@ -411,6 +419,8 @@ class SharedLibrary:
             self.remote.download(pointer['file'], local)
             if file_sha(local) != pointer.get('sha256'):
                 raise Damaged()
+            if clean_only and self.is_dirty():
+                raise ChangedHere()
             if safety and self.is_dirty():
                 saved = self._safety_backup('RecipeWizard_before-pull')
             backup.restore_overwrite(local, db_path=self.db_path, images_dir=self.images_dir,

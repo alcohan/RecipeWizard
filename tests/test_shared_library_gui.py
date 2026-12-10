@@ -150,3 +150,101 @@ def test_connection_changes_wait_while_busy(qapp, service, tmp_path):
     assert service.disconnect() is False and service.sign_out() is False
     assert service.connected
     service.busy = False
+
+
+# --- background (slice 3) -------------------------------------------------------
+
+def _connected(qapp, service, tmp_path, editing=False):
+    path = str(tmp_path / 'lib.rwshare')
+    cf.write_connection(CONN, path)
+    service.connect_file(path, 0, None)
+    wait(qapp, service)
+    if editing:
+        service.start_editing(lambda r, e: None)
+        wait(qapp, service)
+    return service
+
+
+def _other(service, tmp_path, lib_path, name='Bea'):
+    '''Someone else on the same remote, with their own library copy.'''
+    import shutil
+    base = tmp_path / name
+    base.mkdir()
+    db_path = str(base / 'builder.db')
+    shutil.copyfile(lib_path, db_path)
+    return sync.SharedLibrary(
+        service.remote, cf.SyncState(connection=CONN), str(base / 'sync.json'),
+        {'name': name, 'upn': f'{name.lower()}@example.com'}, db_path=db_path,
+        images_dir=str(base / 'ing'), recipe_images_dir=str(base / 'rec'),
+        branding_dir=str(base / 'brand'), backup_dir=str(base / 'backups'), machine=f'{name}-PC')
+
+
+def test_poll_keeps_the_claim_fresh_and_reports_a_takeover(qapp, service, tmp_path, lib):
+    _connected(qapp, service, tmp_path, editing=True)
+    lost = []
+    service.editingLost.connect(lost.append)
+    service.poll()
+    wait(qapp, service)
+    assert service.editing and not lost and service.status.state == sync.EMPTY
+
+    bea = _other(service, tmp_path, lib.path)
+    bea.start_editing(takeover=True)
+    service.poll()
+    wait(qapp, service)
+    assert not service.editing
+    assert lost and lost[0]['name'] == 'Bea'
+
+
+def test_poll_skips_when_signed_out_or_busy(qapp, service, tmp_path):
+    _connected(qapp, service, tmp_path)
+    service.busy = True
+    assert service.poll() is False
+    service.busy = False
+    service.fake_auth.sign_out()
+    assert service.poll() is False
+
+
+def _startup(tmp_path, service, **kw):
+    from gui.services.shared_library import startup_pull
+    return startup_pull(data_dir=service.data_dir, remote_factory=lambda _a, _c: service.remote,
+                        auth_factory=lambda _c, _e: service.fake_auth, **kw)
+
+
+def test_startup_pulls_a_newer_version_when_clean(qapp, service, tmp_path, lib):
+    _connected(qapp, service, tmp_path)
+    bea = _other(service, tmp_path, lib.path)
+    bea.start_editing()
+    bea.publish()
+    service.check()
+    wait(qapp, service)
+    # Never pulled here, so local counts as changed: startup leaves it.
+    assert _startup(tmp_path, service) is None
+    service.pull(lambda r, e: None)
+    wait(qapp, service)
+    assert service.status.state == sync.UP_TO_DATE
+
+    import sqlite3
+    con = sqlite3.connect(bea.db_path)
+    con.execute("INSERT INTO Recipes (Name, Unit, OutputQty) VALUES ('Greek', 'ea', 1);")
+    con.commit()
+    con.close()
+    bea.publish()
+    pulled = _startup(tmp_path, service)
+    assert pulled and pulled['published_by'] == 'Bea'
+    names = {r[0] for r in sqlite3.connect(lib.path).execute('SELECT Name FROM Recipes')}
+    assert 'Greek' in names
+
+
+def test_startup_gives_up_quickly(qapp, service, tmp_path, monkeypatch):
+    import time
+    _connected(qapp, service, tmp_path)
+    monkeypatch.setattr(service.remote, 'read', lambda *a, **k: time.sleep(3))
+    started = time.time()
+    assert _startup(tmp_path, service, budget=0.3) is None
+    assert time.time() - started < 2
+
+
+def test_startup_does_nothing_when_signed_out(qapp, service, tmp_path):
+    _connected(qapp, service, tmp_path)
+    service.fake_auth.sign_out()
+    assert _startup(tmp_path, service) is None

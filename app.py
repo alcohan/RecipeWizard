@@ -63,6 +63,15 @@ def _start(app, splash):
     else:
         splash.step('Opening your library…', 0.2)
         setup.migrateDB()
+        # A newer shared version, when there's nothing unpublished here:
+        # take it now, before any view reads the library. Only when
+        # connected, so the sign-in modules load only for those who use it.
+        from utilities.cloud import connection
+        if connection.load_state(connection.state_path(config.user_data_dir())) is not None:
+            splash.step('Checking the shared library…', 0.21)
+            from gui.services.shared_library import startup_pull
+            if startup_pull() is not None:
+                splash.step('Updated from the shared library', 0.23)
 
     splash.step('Loading…', 0.24)
     from gui.main_window import MainWindow
