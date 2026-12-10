@@ -96,6 +96,12 @@ def main():
     shared_file = file_association.connection_arg(sys.argv)
     if shared_file and single_instance.send(os.path.abspath(shared_file)):
         return
+    # Listen from the start, so a file opened during the splash comes
+    # here too; it waits until the window exists.
+    listener = single_instance.Listener(app)
+    early = [os.path.abspath(shared_file)] if shared_file else []
+    listener.received.connect(early.append)
+    listener.listen()
     splash = Splash()
     splash.show()
     try:
@@ -104,16 +110,15 @@ def main():
         splash.close()
         QMessageBox.critical(None, 'RecipeWizard', f"RecipeWizard couldn't start.\n\n{exc}")
         raise
-    listener = single_instance.Listener(window)
+    listener.received.disconnect(early.append)
     listener.received.connect(window.open_connection_file)
-    listener.listen()
     if getattr(sys, 'frozen', False):
         try:
             file_association.register(sys.executable)
         except OSError as exc:
             print(f'Could not register {file_association.EXTENSION} files: {exc}')
-    if shared_file:
-        QTimer.singleShot(0, lambda: window.open_connection_file(os.path.abspath(shared_file)))
+    if early:
+        QTimer.singleShot(0, lambda: window.open_connection_file(early[-1]))
     # After the upgrade to portion rules, offer the review once.
     QTimer.singleShot(0, window.show_portion_review_if_new)
     sys.exit(app.exec())

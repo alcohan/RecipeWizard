@@ -482,9 +482,14 @@ class SharedLibrary:
             backup.restore_overwrite(local, db_path=self.db_path, images_dir=self.images_dir,
                                      recipe_images_dir=self.recipe_images_dir,
                                      branding_dir=self.branding_dir, progress=progress, safety=False)
-        photos = self._download_photos()
+        # The library is theirs now: record that before anything else can
+        # fail. Photos are best-effort; missing ones come with the next pull.
         self._set_base(pointer['version'], etag)
-        return {'version': pointer, 'safety': saved, 'photos': photos}
+        try:
+            photos, photos_done = self._download_photos(), True
+        except RemoteError:
+            photos, photos_done = 0, False
+        return {'version': pointer, 'safety': saved, 'photos': photos, 'photos_done': photos_done}
 
     # --- photos ------------------------------------------------------------
 
@@ -548,13 +553,15 @@ class SharedLibrary:
             self._save()
             raise EditorTaken(lost)
 
-    def publish(self, progress=None, force=False):
+    def publish(self, progress=None, force=False, replacing=None):
         '''Publish this library as a new version. Refuses when a newer
-        version is published (Behind) unless `force` (Keep mine).'''
+        version is published (Behind) unless `force` (Keep mine); with
+        `replacing`, only over that version: Behind if it moved on.'''
         self._require_editor()
         pointer, etag = self.published()
-        if pointer is not None and pointer.get('version') != self.state.base_version and not force:
-            raise Behind(pointer)
+        if pointer is not None and pointer.get('version') != self.state.base_version:
+            if not force or (replacing is not None and pointer.get('version') != replacing):
+                raise Behind(pointer)
         changes = self.changes()
         now = self._now()
         stem = f'{now.strftime(_STAMP)}_{_slug(self.user["upn"])}'

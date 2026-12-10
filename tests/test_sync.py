@@ -465,3 +465,43 @@ def test_combine_failure_says_where_mine_went(world, monkeypatch):
 def test_default_filename_is_safe(label, name):
     import dataclasses
     assert cf.default_filename(dataclasses.replace(CONN, label=label, root='RecipeWizard')) == name
+
+
+# --- release review follow-ups ----------------------------------------------
+
+def test_pull_is_recorded_even_when_photos_fail(world, monkeypatch):
+    from utilities.cloud.remote import Offline
+    _png(os.path.join(world.a.images_dir, 'kale.png'))
+    pointer = _published(world)
+    real = world.remote.download
+
+    def download(path, local):
+        if path.startswith('photos/'):
+            raise Offline('dropped')
+        return real(path, local)
+
+    monkeypatch.setattr(world.remote, 'download', download)
+    result = world.b.pull()
+    assert result['photos_done'] is False
+    assert 'Cobb' in recipe_names(world.b.db_path)
+    assert cf.load_state(world.b.state_file).base_version == pointer['version']
+    assert world.b.check().state == sync.UP_TO_DATE
+    monkeypatch.setattr(world.remote, 'download', real)
+    world.clock.advance(minutes=5)
+    add_recipe(world.a, 'Greek')
+    world.a.publish()
+    assert world.b.pull()['photos'] == 1                 # the missed photo comes next time
+
+
+def test_keep_mine_replaces_only_the_version_agreed_to(world):
+    first = _published(world)
+    world.b.pull()
+    world.b.start_editing(takeover=True)
+    world.clock.advance(minutes=5)
+    add_recipe(world.b, 'Greek')
+    second = world.b.publish()
+    world.a.start_editing(takeover=True)
+    add_recipe(world.a, 'Mine')
+    with pytest.raises(sync.Behind):
+        world.a.publish(force=True, replacing=first['version'])     # it moved on to Bea's
+    assert world.a.publish(force=True, replacing=second['version'])['published_by'] == 'Adrian'

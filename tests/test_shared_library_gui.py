@@ -352,3 +352,16 @@ def test_opening_another_library_asks_first(qapp, service, tmp_path, monkeypatch
     assert asked == ['Switch from Test library to Other?'] and service.connection == CONN
     page.open_path(str(tmp_path / 'lib.rwshare'))          # the same library: nothing to ask
     assert len(asked) == 1 and 'Already connected' in page.message.text()
+
+
+def test_combine_names_changes_it_could_not_keep():
+    from gui.dialogs import sync_conflict
+    from utilities import backup
+    report = backup.MergeReport()
+    report.added['recipes'] = ['Mine']
+    report.kept['recipes'] = ['Cobb', 'Greek']
+    changes = sync.Changes(recipes=['Cobb', 'Mine'], archived={'recipes': ['Greek']})
+    assert sync_conflict.not_kept(report, changes) == {'recipes': ['Cobb', 'Greek']}
+    assert sync_conflict.not_kept(report, None) == {}
+    assert 'Your changes not kept, recipes (2)' in sync_conflict.combine_details(
+        report, 'before.rwbackup', sync_conflict.not_kept(report, changes))
