@@ -4,3 +4,5 @@ Pillow
 python-dotenv
 requests
 setuptools<81
+msal[broker]>=1.31,<2
+msal-extensions>=1.2,<2
