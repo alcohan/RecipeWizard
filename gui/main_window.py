@@ -3,7 +3,7 @@ import os
 from PySide6.QtCore import QSettings, QUrl
 from PySide6.QtGui import QAction, QDesktopServices, QKeySequence
 from PySide6.QtWidgets import (
-    QDialog, QFileDialog, QMainWindow, QMessageBox,
+    QApplication, QDialog, QFileDialog, QMainWindow, QMessageBox,
     QSizePolicy, QStackedWidget, QVBoxLayout, QWidget,
 )
 
@@ -12,6 +12,7 @@ import config
 import db
 import setup
 from utilities import backup, sync
+from utilities.cloud.remote import AuthRequired, Offline
 from gui.dialogs import backup_restore
 from gui.dialogs.about import AboutDialog
 from gui.dialogs.bulk_image_assign import BulkImageAssignDialog
@@ -79,6 +80,15 @@ class MainWindow(QMainWindow):
         self.updates = UpdateService(self)
         self.updates.updateAvailable.connect(self._on_update_available)
         self.updates.schedule_startup_check()
+        self._close_tabs_state = None     # (open ids, current tab) once tabs closed for quitting
+        self._close_after_publish = False
+        self._publishing_on_close = False
+        self._auto_pull_skip = None       # a version that failed to auto-pull; not retried
+        self.status_bar.sharedClicked.connect(self._on_shared_chip)
+        self.shared.statusChanged.connect(self._on_shared_status)
+        self.shared.editingLost.connect(self._on_shared_editing_lost)
+        self._on_shared_status(None)
+        self.shared.start_background()
 
     def _restore_state(self):
         '''Restore window geometry and last-active place from QSettings.
@@ -120,15 +130,26 @@ class MainWindow(QMainWindow):
             not settings.value('recipes/facetsHidden', False, type=bool))
 
     def closeEvent(self, event):
+        if self._publishing_on_close:      # closes by itself when the publish ends
+            event.ignore()
+            return
         # Capture tabs before closing them — the close below empties
         # the strip. Close each tab so unsaved edits get a prompt and
         # cost snapshots stamp; Cancel on any prompt keeps the app open.
-        tabs = self.recipes_tab.editor_tabs
-        open_ids = tabs.open_recipe_ids()
-        current_tab = tabs.currentIndex()
-        if not self.recipes_tab.close_all_tabs():
+        if self._close_tabs_state is None:
+            tabs = self.recipes_tab.editor_tabs
+            open_ids = tabs.open_recipe_ids()
+            current_tab = tabs.currentIndex()
+            if not self.recipes_tab.close_all_tabs():
+                event.ignore()
+                return
+            self._close_tabs_state = (open_ids, current_tab)
+        # Editing with unpublished changes: offer to publish first. When
+        # chosen, the close waits for the publish and comes back here.
+        if not self._close_after_publish and self._publish_before_close():
             event.ignore()
             return
+        open_ids, current_tab = self._close_tabs_state
         settings = QSettings()
         settings.setValue('mainWindow/geometry', self.saveGeometry())
         settings.setValue('mainWindow/state', self.saveState())
@@ -893,6 +914,138 @@ class MainWindow(QMainWindow):
 
     # --- shared library ---------------------------------------------------
 
+    _SHARED_CHIP = {
+        # state: (text, attention)
+        sync.UP_TO_DATE: ('Shared · Up to date', False),
+        sync.BEHIND: ('Newer version · Refresh', True),
+        sync.DIVERGED: ('Shared · Newer version and local changes', True),
+        sync.EMPTY: ('Shared · Nothing published', False),
+        sync.OFFLINE: ('Shared · Offline', False),
+        sync.SIGNED_OUT: ('Shared · Sign in', True),
+        sync.NO_ACCESS: ('Shared · No access', False),
+    }
+
+    def _on_shared_status(self, status):
+        if not self.shared.connected:
+            self.status_bar.set_shared(None)
+            return
+        if status is None:
+            self.status_bar.set_shared('Shared · Checking…')
+            return
+        if status.state == sync.DIRTY:
+            text, attention = (('Unpublished changes · Publish', True) if self.shared.editing
+                               else ('Shared · Local changes', False))
+        else:
+            text, attention = self._SHARED_CHIP.get(status.state, ('Shared', False))
+        self.status_bar.set_shared(text, attention)
+        if status.state == sync.BEHIND:
+            self._auto_pull(status)
+
+    def _auto_pull(self, status):
+        '''A newer version and nothing unpublished here: take it, unless
+        something is open that the reload would pull the rug from under
+        (a recipe tab or a dialog). Then the chip offers it instead.'''
+        version = (status.published or {}).get('version')
+        if (self.shared.busy or version == self._auto_pull_skip
+                or self.recipes_tab.editor_tabs.editors()
+                or QApplication.activeModalWidget() is not None):
+            return
+
+        def pulled(_result, error):
+            self._release_for_shared()
+            if error is not None:
+                # Offline, signed out or changed here: try again later.
+                if not isinstance(error, (sync.ChangedHere, Offline, AuthRequired)):
+                    self._auto_pull_skip = version
+                return
+            self._auto_pull_skip = None
+            self.library_replaced()
+
+        if self.shared.pull(pulled, clean_only=True):
+            self._hold_for_shared('Shared · Updating…')
+
+    def _on_shared_chip(self):
+        status = self.shared.status
+        state = status.state if status else None
+        if state == sync.BEHIND or (state == sync.DIVERGED and not self.shared.editing):
+            self._on_shared_pull()
+        elif state == sync.DIRTY and self.shared.editing:
+            self._on_shared_publish()
+        else:
+            self._show_configure('shared')
+
+    def _on_shared_editing_lost(self, record):
+        who = record.get('name') or record.get('released_by')
+        QMessageBox.information(
+            self, 'Shared Library',
+            f'{who} took over editing the shared library.' if record.get('upn')
+            else 'Editing the shared library was stopped on another computer.')
+
+    def _publish_before_close(self):
+        '''Ask to publish unpublished changes before quitting. True when
+        a publish was started (the close resumes when it finishes).'''
+        svc = self.shared
+        if not (svc.connected and svc.editing):
+            return False
+        try:
+            changes = svc.lib.changes()
+        except Exception:
+            return False
+        if not changes:
+            return False
+        box = QMessageBox(QMessageBox.Question, 'Publish Shared Library',
+                          f'Publish your changes to {svc.connection.display_name}?', parent=self)
+        box.setInformativeText(changes.summary())
+        publish = box.addButton('Publish', QMessageBox.AcceptRole)
+        later = box.addButton('Not now', QMessageBox.RejectRole)
+        box.setDefaultButton(later)
+        box.setEscapeButton(later)
+        box.exec()
+        if box.clickedButton() is not publish:
+            return False
+
+        def published(_pointer, error):
+            self._publishing_on_close = False
+            self._release_for_shared()
+            if error is not None and QMessageBox.warning(
+                    self, 'Publish Shared Library', f'{error}\n\nClose anyway?',
+                    QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+                self._close_tabs_state = None    # staying open; the next close starts over
+                return
+            self._close_after_publish = True
+            self.close()
+
+        self._publishing_on_close = True
+        self._hold_for_shared('Shared · Publishing…')
+        self._when_shared_idle(lambda: svc.publish(published) or published(
+            None, sync.SyncError('The shared library is busy.')))
+        return True
+
+    def _hold_for_shared(self, text):
+        '''While the library is being replaced, or published on the way
+        out: nothing here may change it.'''
+        self.centralWidget().setEnabled(False)
+        self.menuBar().setEnabled(False)
+        self.status_bar.set_shared(text)
+
+    def _release_for_shared(self):
+        self.centralWidget().setEnabled(True)
+        self.menuBar().setEnabled(True)
+
+    def _when_shared_idle(self, fn):
+        '''Run fn now, or as soon as the shared library's current call
+        (a background check) finishes.'''
+        if not self.shared.busy:
+            fn()
+            return
+
+        def idle(busy):
+            if not busy:
+                self.shared.busyChanged.disconnect(idle)
+                fn()
+
+        self.shared.busyChanged.connect(idle)
+
     def _shared_ready(self, title):
         '''True when the shared library can be used now; otherwise says
         why (or opens its Configure page) and returns False.'''
@@ -945,9 +1098,11 @@ class MainWindow(QMainWindow):
                     'Replace your local changes with the shared library? Your library is backed up first.',
                     QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Cancel) != QMessageBox.Yes:
                 return
-            self.shared.pull(pulled)
+            if self.shared.pull(pulled):
+                self._hold_for_shared('Shared · Updating…')
 
         def pulled(result, error):
+            self._release_for_shared()
             if error is not None:
                 return self._shared_error(title, error)
             self.library_replaced()

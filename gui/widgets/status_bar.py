@@ -20,6 +20,7 @@ class RecipeWizardStatusBar(QFrame):
     read-only except the update link, which emits updateClicked.'''
 
     updateClicked = Signal()
+    sharedClicked = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -32,6 +33,12 @@ class RecipeWizardStatusBar(QFrame):
             QFrame#RecipeWizardStatusBar QLabel {
                 color: #55624c;
                 font-size: 12px;
+            }
+            QFrame#RecipeWizardStatusBar QLabel[role="shared"] {
+                color: #55624c;
+                padding: 2px 10px;
+                border: 1px solid #ebe1cd;
+                border-radius: 4px;
             }
             QFrame#RecipeWizardStatusBar QLabel[role="link"] {
                 color: #ffffff;
@@ -55,6 +62,11 @@ class RecipeWizardStatusBar(QFrame):
         self._update_label.setCursor(Qt.PointingHandCursor)
         self._update_label.mousePressEvent = lambda _e: self.updateClicked.emit()
         self._update_label.hide()
+        # Shared library chip: hidden unless connected.
+        self._shared_label = QLabel('')
+        self._shared_label.setCursor(Qt.PointingHandCursor)
+        self._shared_label.mousePressEvent = lambda _e: self.sharedClicked.emit()
+        self._shared_label.hide()
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(16, 6, 16, 6)
@@ -64,6 +76,7 @@ class RecipeWizardStatusBar(QFrame):
         layout.addWidget(self._backup_label)
         layout.addWidget(self._unsaved_label)
         layout.addStretch()
+        layout.addWidget(self._shared_label)
         layout.addWidget(self._update_label)
 
     def refresh(self):
@@ -107,6 +120,19 @@ class RecipeWizardStatusBar(QFrame):
         if release is not None:
             self._update_label.setText(f'Update available · {release.tag}')
         self._update_label.setVisible(release is not None)
+
+    def set_shared(self, text, attention=False):
+        '''The shared library chip; None hides it. `attention` styles it
+        like the update chip, for something to act on.'''
+        if text is None:
+            self._shared_label.hide()
+            return
+        self._shared_label.setText(text)
+        self._shared_label.setProperty('role', 'link' if attention else 'shared')
+        self._shared_label.style().unpolish(self._shared_label)
+        self._shared_label.style().polish(self._shared_label)
+        self._shared_label.show()
+
 
 def _latest_price_date():
     '''Return a human-readable date string ("Oct 14") for the most

@@ -200,6 +200,19 @@ def test_clean_viewer_is_behind_then_pulls_without_safety(world):
     assert {'Cobb', 'Greek'} <= recipe_names(world.b.db_path)
 
 
+def test_clean_only_pull_leaves_local_changes(world):
+    _published(world)
+    world.b.pull()
+    world.clock.advance(minutes=5)
+    add_recipe(world.a, 'Greek')
+    world.a.publish()
+    add_recipe(world.b, 'Bea test')          # saved after the check said behind
+    with pytest.raises(sync.ChangedHere):
+        world.b.pull(clean_only=True)
+    assert 'Bea test' in recipe_names(world.b.db_path)
+    assert world.b.check().state == sync.DIVERGED
+
+
 def test_pull_survives_restart_migration(world):
     _published(world)
     world.b.pull()
