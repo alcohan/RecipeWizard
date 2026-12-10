@@ -135,3 +135,18 @@ def test_bad_connection_file_is_refused(qapp, service, tmp_path):
     with pytest.raises(cf.ConnectionFileError):
         service.connect_file(str(path), 0, None)
     assert not service.connected
+
+
+def test_connection_changes_wait_while_busy(qapp, service, tmp_path):
+    path = str(tmp_path / 'lib.rwshare')
+    cf.write_connection(CONN, path)
+    service.busy = True
+    assert service.connect_file(path, 0, None) is False
+    assert not service.connected and not os.path.exists(service.state_file)
+    service.busy = False
+    service.connect_file(path, 0, None)
+    wait(qapp, service)
+    service.busy = True
+    assert service.disconnect() is False and service.sign_out() is False
+    assert service.connected
+    service.busy = False

@@ -140,7 +140,10 @@ class SharedLibraryService(QObject):
 
     def connect_file(self, path, hwnd, done):
         '''Use the library in connection file `path`, then sign in.
-        Raises ConnectionFileError at once for a bad file.'''
+        Raises ConnectionFileError at once for a bad file; returns
+        False (and changes nothing) while another call is running.'''
+        if self.busy:
+            return False
         conn = cf.read_connection(path)
         old = self.state
         same = old is not None and (old.connection.drive_id, old.connection.root) == (conn.drive_id, conn.root)
@@ -149,9 +152,11 @@ class SharedLibraryService(QObject):
             self.state.connection = conn
         cf.save_state(self.state, self.state_file)
         self._build()
-        self.sign_in(hwnd, done)
+        return self.sign_in(hwnd, done)
 
     def disconnect(self):
+        if self.busy:
+            return False
         try:
             os.remove(self.state_file)
         except OSError:
@@ -159,6 +164,7 @@ class SharedLibraryService(QObject):
         self.state = None
         self._build()
         self.check()
+        return True
 
     def sign_in(self, hwnd, done=None):
         def signed_in(user, error):
@@ -170,6 +176,8 @@ class SharedLibraryService(QObject):
         return self._run(lambda: self.auth.sign_in(hwnd), signed_in)
 
     def sign_out(self):
+        if self.busy:
+            return False
         if self.auth:
             self.auth.sign_out()
             self.state.extra.pop('account', None)
@@ -177,6 +185,7 @@ class SharedLibraryService(QObject):
             cf.save_state(self.state, self.state_file)
             self.lib.user = {'name': '', 'upn': ''}
         self.check()
+        return True
 
     def write_connection_file(self, path):
         cf.write_connection(self.state.connection, path)

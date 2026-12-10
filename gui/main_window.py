@@ -927,6 +927,11 @@ class MainWindow(QMainWindow):
         title = 'Refresh Shared Library'
         if not self._shared_ready(title):
             return
+        # The data is about to change under any open recipes. Close them
+        # (with save prompts) before checking, so edits saved now count
+        # as local changes and get asked about.
+        if not self.recipes_tab.close_all_tabs():
+            return
 
         def checked(status, error):
             if error is not None:
@@ -939,9 +944,6 @@ class MainWindow(QMainWindow):
                     self, title,
                     'Replace your local changes with the shared library? Your library is backed up first.',
                     QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Cancel) != QMessageBox.Yes:
-                return
-            # The data is about to change under any open recipes.
-            if not self.recipes_tab.close_all_tabs():
                 return
             self.shared.pull(pulled)
 

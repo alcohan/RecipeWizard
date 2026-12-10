@@ -196,9 +196,12 @@ class SharedLibraryPage(QWidget):
             QMessageBox.information(self, 'Shared library', 'Stop editing first.')
             return
         try:
-            self.service.connect_file(path, self._hwnd(), self._signed_in)
+            started = self.service.connect_file(path, self._hwnd(), self._signed_in)
         except cf.ConnectionFileError as exc:
             QMessageBox.warning(self, 'Shared library', str(exc))
+            return
+        if started is False:
+            self._say('Busy. Try again in a moment.', kit.WARN)
             return
         self._say('Signing in…')
         self.render()
