@@ -1,4 +1,5 @@
 # -*- mode: python ; coding: utf-8 -*-
+from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs
 
 
 block_cipher = None
@@ -7,7 +8,10 @@ block_cipher = None
 a = Analysis(
     ['app.py'],
     pathex=[],
-    binaries=[],
+    # Shared-library sign-in: MSAL loads the Windows broker
+    # (pymsalruntime, with its native DLL) lazily, so PyInstaller's
+    # static analysis can't see it.
+    binaries=collect_dynamic_libs('pymsalruntime'),
     datas=[
         # icon= below only sets the .exe file's icon; the app loads this
         # copy at runtime for its window, taskbar and dialog icons.
@@ -16,11 +20,11 @@ a = Analysis(
         ('sql/setup/sampledata.sql', 'sql/setup'),
         ('sql/setup/tables.sql', 'sql/setup'),
         ('sql/setup/views.sql', 'sql/setup'),
-    ],
+    ] + collect_data_files('pymsalruntime'),
     # matplotlib.backends.backend_qtagg is loaded via the FigureCanvasQTAgg
     # import in price_history.py; PyInstaller's static analysis misses
     # backend modules, so list it explicitly.
-    hiddenimports=['matplotlib.backends.backend_qtagg'],
+    hiddenimports=['matplotlib.backends.backend_qtagg', 'pymsalruntime', 'msal_extensions'],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

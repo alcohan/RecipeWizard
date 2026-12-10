@@ -208,4 +208,5 @@ The suite stays offline:
    - no secret
 3. API permissions (delegated): `User.Read`, `offline_access`, `Lists.SelectedOperations.Selected` (or `Sites.Selected`) → **Grant admin consent**.
 4. Grant the app write on that one library (option A) or site (option B), with the call in the Permissions section. This needs an admin.
-5. Collect for the connection file: tenant ID, client ID, site ID, drive ID of the library, and the folder name inside it.
+5. Collect for the connection file: tenant ID, client ID, site ID, drive ID of the library, and the folder name inside it. Then `python tools/make_rwshare.py` writes the file (to Documents, never the repo; `*.rwshare` is git-ignored).
+6. Check the permission: `python tools/graph_probe.py path/to/library.rwshare`. If anything fails, run it again with `--scope Sites.Selected`.

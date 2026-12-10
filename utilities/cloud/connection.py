@@ -101,6 +101,14 @@ def write_connection(conn, path):
     _write_json(path, connection_json(conn))
 
 
+def default_filename(conn):
+    '''"RecipeWizard.rwshare" from a label like "Culinary › RecipeWizard"
+    (or "Culinary > RecipeWizard"): its last part, safe as a filename.'''
+    last = re.split(r'[›>/\\|]', conn.display_name)[-1]
+    name = ' '.join(re.sub(r'[<>:"/\\|?*\x00-\x1f]+', ' ', last).split()).strip(' .') or 'RecipeWizard'
+    return name + EXTENSION
+
+
 # --- local state ----------------------------------------------------------
 
 @dataclass

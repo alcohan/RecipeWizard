@@ -154,12 +154,15 @@ class Changes:
     recipes: list = field(default_factory=list)
     ingredients: list = field(default_factory=list)
     other: bool = False
+    everything: bool = False     # never pulled or published here: the whole library
 
     def __bool__(self):
-        return bool(self.recipes or self.ingredients or self.other)
+        return bool(self.recipes or self.ingredients or self.other or self.everything)
 
     def summary(self):
         '''"3 recipes, 1 ingredient", or "Other library changes".'''
+        if self.everything:
+            return 'Whole library'
         parts = []
         for items, word in ((self.recipes, 'recipe'), (self.ingredients, 'ingredient')):
             if items:
@@ -323,6 +326,8 @@ class SharedLibrary:
         '''What changed here since the last pull or publish, by name.'''
         if not self.is_dirty():
             return Changes()
+        if not self.state.base_version:
+            return Changes(everything=True)
         since = self.state.base_at or ''
         uri = pathlib.Path(self.db_path).resolve().as_uri() + '?mode=ro'
         con = sqlite3.connect(uri, uri=True)

@@ -424,3 +424,14 @@ def test_combine_failure_says_where_mine_went(world, monkeypatch):
     with pytest.raises(sync.CombineFailed) as failed:
         world.a.combine()
     assert os.path.isfile(failed.value.saved)
+
+
+@pytest.mark.parametrize('label, name', [
+    ('HomeOffice > RecipeWizard', 'RecipeWizard.rwshare'),
+    ('Culinary › Recipes: 2027?', 'Recipes 2027.rwshare'),
+    ('', 'RecipeWizard.rwshare'),
+    ('...', 'RecipeWizard.rwshare'),
+])
+def test_default_filename_is_safe(label, name):
+    import dataclasses
+    assert cf.default_filename(dataclasses.replace(CONN, label=label, root='RecipeWizard')) == name

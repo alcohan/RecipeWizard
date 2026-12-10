@@ -11,7 +11,7 @@ import api.usda
 import config
 import db
 import setup
-from utilities import backup
+from utilities import backup, sync
 from gui.dialogs import backup_restore
 from gui.dialogs.about import AboutDialog
 from gui.dialogs.bulk_image_assign import BulkImageAssignDialog
@@ -40,7 +40,9 @@ from gui.tabs.recipes_tab import ARCHIVE_ACTION, RecipesTab
 from gui.tabs.import_formats_page import ImportFormatsPage
 from gui.tabs.suppliers_tab import SuppliersTab
 from gui.tabs.vendor_items_page import VendorItemsPage
+from gui.services.shared_library import SharedLibraryService
 from gui.services.updates import UpdateService
+from gui.tabs.shared_library_page import SharedLibraryPage, when
 from gui.widgets.app_header import AppHeader
 from gui.widgets.command_palette import CommandPalette
 from gui.widgets.status_bar import RecipeWizardStatusBar
@@ -69,6 +71,7 @@ class MainWindow(QMainWindow):
         # Push the user's saved USDA API key into the API client before any
         # USDA-dependent dialog can open. Empty string = use DEMO_KEY fallback.
         api.usda.set_api_key(QSettings().value('usda/apiKey', '', type=str))
+        self.shared = SharedLibraryService(self)
         self._build_places()
         self._progress('Setting up menus…', 0.86)
         self._build_menus()
@@ -334,6 +337,10 @@ class MainWindow(QMainWindow):
                 ('Open data folder', self._on_open_data_folder),
             ],
         ))
+        self.shared_page = SharedLibraryPage(self.shared)
+        self.shared_page.pullRequested.connect(self._on_shared_pull)
+        self.shared_page.publishRequested.connect(self._on_shared_publish)
+        cfg.add_section('shared', 'Shared library', self.shared_page)
         cfg.add_section('images', 'Images', LauncherPage(
             'Images',
             '',
@@ -609,6 +616,9 @@ class MainWindow(QMainWindow):
         add(tools_menu, '&Restore Library…', self._on_restore_database)
         add(tools_menu, '&Open Data Folder', self._on_open_data_folder)
         tools_menu.addSeparator()
+        add(tools_menu, 'Refresh &Shared Library', self._on_shared_pull)
+        add(tools_menu, '&Publish Shared Library…', self._on_shared_publish)
+        tools_menu.addSeparator()
         add(tools_menu, '&Formats && Templates…', lambda: self._show_configure('formats'))
         add(tools_menu, '&Auto-assign Images', self._on_auto_assign_images)
         add(tools_menu, 'Bulk &Assign Images…', self._on_bulk_assign_images)
@@ -860,10 +870,7 @@ class MainWindow(QMainWindow):
         result = backup_restore.run_restore(self, path, mode, safety)
         if result is None:
             return
-        self.refresh()
-        self.scenarios_page.library_replaced()
-        self.status_bar.refresh()
-        self.library_health_tab.mark_stale()
+        self.library_replaced()
         if mode == 'merge':
             backup_restore.show_merge_summary(self, result)
         else:
@@ -875,6 +882,126 @@ class MainWindow(QMainWindow):
                 f'Restored your library{images} from {os.path.basename(path)}.{saved}',
             )
         self._flash_status(f'Restored from {os.path.basename(path)}')
+
+    def library_replaced(self):
+        '''The whole library changed underneath the views (a restore or
+        a shared-library pull): reload everything.'''
+        self.refresh()
+        self.scenarios_page.library_replaced()
+        self.status_bar.refresh()
+        self.library_health_tab.mark_stale()
+
+    # --- shared library ---------------------------------------------------
+
+    def _shared_ready(self, title):
+        '''True when the shared library can be used now; otherwise says
+        why (or opens its Configure page) and returns False.'''
+        if not self.shared.connected:
+            self._show_configure('shared')
+            return False
+        if self.shared.busy:
+            QMessageBox.information(self, title, 'The shared library is busy. Try again in a moment.')
+            return False
+        return True
+
+    def _shared_unreachable(self, title, status):
+        '''Say so and return True when the status means we can't talk
+        to the shared library now.'''
+        messages = {sync.OFFLINE: "Can't reach the shared library right now.",
+                    sync.SIGNED_OUT: 'Sign in to use the shared library.',
+                    sync.NO_ACCESS: "You don't have access to this library."}
+        if status.state not in messages:
+            return False
+        QMessageBox.warning(self, title, messages[status.state])
+        if status.state == sync.SIGNED_OUT:
+            self._show_configure('shared')
+        return True
+
+    def _shared_error(self, title, error):
+        text = str(error)
+        if isinstance(error, sync.NewerApp):
+            text += '\n\nHelp › Check for Updates gets the latest version.'
+        QMessageBox.warning(self, title, text)
+
+    def _on_shared_pull(self):
+        title = 'Refresh Shared Library'
+        if not self._shared_ready(title):
+            return
+        # The data is about to change under any open recipes. Close them
+        # (with save prompts) before checking, so edits saved now count
+        # as local changes and get asked about.
+        if not self.recipes_tab.close_all_tabs():
+            return
+
+        def checked(status, error):
+            if error is not None:
+                return self._shared_error(title, error)
+            if self._shared_unreachable(title, status):
+                return
+            if status.published is None:
+                return QMessageBox.information(self, title, 'Nothing has been published yet.')
+            if status.dirty and QMessageBox.question(
+                    self, title,
+                    'Replace your local changes with the shared library? Your library is backed up first.',
+                    QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Cancel) != QMessageBox.Yes:
+                return
+            self.shared.pull(pulled)
+
+        def pulled(result, error):
+            if error is not None:
+                return self._shared_error(title, error)
+            self.library_replaced()
+
+        self.shared.check(checked)
+
+    def _on_shared_publish(self):
+        title = 'Publish Shared Library'
+        if not self._shared_ready(title):
+            return
+        if not self.shared.editing:
+            QMessageBox.information(self, title, 'Start editing to publish.')
+            self._show_configure('shared')
+            return
+
+        def prepared(pair, error):
+            if error is not None:
+                return self._shared_error(title, error)
+            status, changes = pair
+            if self._shared_unreachable(title, status):
+                return
+            force = False
+            if status.behind:
+                pub = status.published or {}
+                box = QMessageBox(QMessageBox.Warning, title,
+                                  f'{pub.get("published_by") or "Someone"} published a newer version '
+                                  f'({when(pub.get("published_at"))}). Publishing replaces it for everyone; '
+                                  'theirs stays in the version history.', parent=self)
+                keep = box.addButton('Publish mine', QMessageBox.DestructiveRole)
+                box.addButton(QMessageBox.Cancel)
+                box.setDefaultButton(QMessageBox.Cancel)
+                box.exec()
+                if box.clickedButton() is not keep:
+                    return
+                force = True
+            unsaved = sum(e.dirty_count() for e in self.recipes_tab.editor_tabs.editors())
+            text = changes.summary() or 'No changes since the last publish.'
+            if unsaved:
+                text += "\n\nUnsaved edits in open recipes aren't included."
+            box = QMessageBox(QMessageBox.Question, title,
+                              f'Publish to {self.shared.connection.display_name}?', parent=self)
+            box.setInformativeText(text)
+            publish = box.addButton('Publish', QMessageBox.AcceptRole)
+            box.addButton(QMessageBox.Cancel)
+            box.setDefaultButton(QMessageBox.Cancel)
+            box.exec()
+            if box.clickedButton() is publish:
+                self.shared.publish(published, force=force)
+
+        def published(_pointer, error):
+            if error is not None:
+                self._shared_error(title, error)
+
+        self.shared.prepare_publish(prepared)
 
     def _on_reset_clean(self):
         confirm = QMessageBox.warning(
