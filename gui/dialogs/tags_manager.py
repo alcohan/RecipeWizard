@@ -12,10 +12,10 @@ the main window to refresh.
 Formats are recipe tags too ('recipe' kind) but have their own page,
 Formats & templates. A tag can't change kind after it's made.
 '''
-from PySide6.QtCore import QRect, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
+from PySide6.QtCore import QEvent, QRect, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
-    QAbstractItemView, QCheckBox, QColorDialog, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMessageBox,
+    QAbstractItemView, QColorDialog, QHBoxLayout, QListWidget, QListWidgetItem, QMessageBox, QStyledItemDelegate,
     QVBoxLayout, QWidget,
 )
 
@@ -33,6 +33,11 @@ _KINDS = {
 }
 
 
+_USAGE = Qt.UserRole + 1
+_NEEDS = (('needs_nutrition', 'Nutrition', Qt.UserRole + 2), ('needs_price', 'Price', Qt.UserRole + 3))
+_BOX = 14
+
+
 def _swatch(color):
     pm = QPixmap(_SWATCH, _SWATCH)
     pm.fill(Qt.transparent)
@@ -43,6 +48,76 @@ def _swatch(color):
     p.drawEllipse(QRect(1, 1, _SWATCH - 2, _SWATCH - 2))
     p.end()
     return QIcon(pm)
+
+
+class _RowDelegate(QStyledItemDelegate):
+    '''Draws the right side of a row: the usage count and, for
+    categories, the Nutrition and Price checkboxes (clickable). An item
+    widget would block renaming: Qt treats it as an open editor.'''
+
+    def __init__(self, page):
+        super().__init__(page.list)
+        self.page = page
+        self._font = QFont(page.list.font())
+        self._font.setPixelSize(12)
+
+    def _count_width(self):
+        return QFontMetrics(self._font).horizontalAdvance(f'000 {self.page._carrier}s')
+
+    def box_rects(self, rect):
+        '''{column: QRect} for each checkbox (indicator and label) in a row.'''
+        if self.page.kind != 'ingredient':
+            return {}
+        fm = QFontMetrics(self.page.list.font())
+        right = rect.right() - 12 - self._count_width() - 16
+        rects = {}
+        for col, text, _role in reversed(_NEEDS):
+            w = _BOX + 6 + fm.horizontalAdvance(text)
+            rects[col] = QRect(right - w, rect.top(), w, rect.height())
+            right -= w + 16
+        return rects
+
+    def _editing(self, index):
+        view = self.parent()
+        return view.state() == view.State.EditingState and view.currentIndex() == index
+
+    def paint(self, painter, option, index):
+        super().paint(painter, option, index)
+        if self._editing(index):
+            return
+        painter.save()
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setFont(self._font)
+        painter.setPen(QColor(kit.MUTED))
+        painter.drawText(option.rect.adjusted(0, 0, -12, 0), Qt.AlignRight | Qt.AlignVCenter, index.data(_USAGE) or '')
+        painter.setFont(option.font)
+        for col, text, role in _NEEDS:
+            rect = self.box_rects(option.rect).get(col)
+            if rect is None:
+                continue
+            box = QRect(rect.left(), rect.center().y() - _BOX // 2, _BOX, _BOX)
+            on = bool(index.data(role))
+            painter.setPen(QPen(QColor(kit.ROMAINE if on else kit.FIELD_BORDER), 1.5))
+            painter.setBrush(QColor(kit.ROMAINE if on else '#ffffff'))
+            painter.drawRoundedRect(box, 3, 3)
+            painter.setPen(QColor(kit.KALE))
+            painter.drawText(rect.adjusted(_BOX + 6, 0, 0, 0), Qt.AlignLeft | Qt.AlignVCenter, text)
+        painter.restore()
+
+    def editorEvent(self, event, model, option, index):
+        if event.type() in (QEvent.MouseButtonPress, QEvent.MouseButtonRelease, QEvent.MouseButtonDblClick):
+            pos = event.position().toPoint()
+            for col, _text, role in _NEEDS:
+                rect = self.box_rects(option.rect).get(col)
+                if rect is not None and rect.contains(pos):
+                    if event.type() == QEvent.MouseButtonRelease and event.button() == Qt.LeftButton:
+                        on = not index.data(role)
+                        self.page.list.blockSignals(True)
+                        model.setData(index, 1 if on else 0, role)
+                        self.page.list.blockSignals(False)
+                        self.page.set_needs(index.data(Qt.UserRole), col, on)
+                    return True
+        return super().editorEvent(event, model, option, index)
 
 
 class TagsPage(QWidget):
@@ -67,6 +142,7 @@ class TagsPage(QWidget):
         self.list.setIconSize(QSize(_SWATCH, _SWATCH))
         self.list.setDragDropMode(QAbstractItemView.InternalMove)
         self.list.setDefaultDropAction(Qt.MoveAction)
+        self.list.setItemDelegate(_RowDelegate(self))
         self.list.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed)
         self.list.itemChanged.connect(self._on_renamed)
         self.list.model().rowsMoved.connect(self._on_reordered)
@@ -110,46 +186,14 @@ class TagsPage(QWidget):
             item.setFlags(item.flags() | Qt.ItemIsEditable)
             item.setData(Qt.UserRole, r['id'])
             n = r['used']
-            item.setData(Qt.UserRole + 1, f"{n} {self._carrier}{'s' if n != 1 else ''}")
+            item.setData(_USAGE, f"{n} {self._carrier}{'s' if n != 1 else ''}")
+            for col, _text, role in _NEEDS:
+                item.setData(role, 1 if r.get(col, 1) else 0)
             self.list.addItem(item)
         self.list.blockSignals(False)
-        for i, r in enumerate(self._rows):
-            self.list.setItemWidget(self.list.item(i), self._row_widget(r))
         row = next((i for i, r in enumerate(self._rows) if r['id'] == select_id), 0 if self._rows else -1)
         self.list.setCurrentRow(row)
         self._sync_buttons()
-
-    def _row_widget(self, r):
-        '''The right side of a row: the usage count and, for categories,
-        the Nutrition and Price checkboxes. Clicks elsewhere in the row
-        fall through to the list (select, drag, rename).'''
-        row = QWidget()
-        row.setAttribute(Qt.WA_TranslucentBackground)
-        lay = QHBoxLayout(row)
-        lay.setContentsMargins(0, 0, 12, 0)
-        lay.setSpacing(16)
-        lay.addStretch()
-        if self.kind == 'ingredient':
-            for col, text in (('needs_nutrition', 'Nutrition'), ('needs_price', 'Price')):
-                box = QCheckBox(text)
-                box.setObjectName(col)
-                box.setCursor(Qt.PointingHandCursor)
-                box.setStyleSheet(
-                    f'QCheckBox {{ color: {kit.KALE}; background: transparent; spacing: 6px; }}'
-                    f' QCheckBox::indicator {{ width: 14px; height: 14px; border: 1.5px solid {kit.FIELD_BORDER};'
-                    ' border-radius: 3px; background: #ffffff; }'
-                    f' QCheckBox::indicator:hover {{ border-color: {kit.ROMAINE}; }}'
-                    f' QCheckBox::indicator:checked {{ background: {kit.ROMAINE}; border-color: {kit.ROMAINE}; }}')
-                box.setChecked(bool(r.get(col, 1)))
-                box.toggled.connect(lambda on, tid=r['id'], c=col: self.set_needs(tid, c, on))
-                lay.addWidget(box)
-        count = QLabel(f"{r['used']} {self._carrier}{'s' if r['used'] != 1 else ''}")
-        count.setStyleSheet(f'color: {kit.MUTED}; font-size: 12px; background: transparent;')
-        count.setAttribute(Qt.WA_TransparentForMouseEvents)
-        count.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        count.setMinimumWidth(count.fontMetrics().horizontalAdvance(f'000 {self._carrier}s'))
-        lay.addWidget(count)
-        return row
 
     def set_needs(self, tag_id, column, on):
         '''A category's Nutrition or Price checkbox.'''
