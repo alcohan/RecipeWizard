@@ -50,3 +50,28 @@ def confirm_archive_ingredient(parent, ingredient_id, name):
     box.setDefaultButton(QMessageBox.Cancel)
     box.exec()
     return box.clickedButton() is archive
+
+
+def confirm_restore_ingredient(parent, name):
+    '''Picking an archived ingredient to add: True to restore it and add.'''
+    box = QMessageBox(QMessageBox.Question, 'Archived ingredient',
+                      f'{name} is archived. Restore it and add it?', parent=parent)
+    restore = box.addButton('Restore and add', QMessageBox.AcceptRole)
+    box.addButton(QMessageBox.Cancel)
+    box.setDefaultButton(QMessageBox.Cancel)
+    box.exec()
+    return box.clickedButton() is restore
+
+
+def ask_archived_duplicate(parent, name):
+    '''Creating an ingredient named like an archived one: 'restore',
+    'create' (a new one anyway), or None to cancel.'''
+    box = QMessageBox(QMessageBox.Question, 'Archived ingredient',
+                      f'{name} is archived. Restore it instead?', parent=parent)
+    restore = box.addButton('Restore', QMessageBox.AcceptRole)
+    create = box.addButton('Create new', QMessageBox.DestructiveRole)
+    box.addButton(QMessageBox.Cancel)
+    box.setDefaultButton(QMessageBox.Cancel)
+    box.exec()
+    clicked = box.clickedButton()
+    return 'restore' if clicked is restore else 'create' if clicked is create else None

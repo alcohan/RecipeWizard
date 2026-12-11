@@ -155,6 +155,23 @@ def set_ingredient_status(ingredient_id, status):
     query('UPDATE Ingredients SET status = ? WHERE Id = ?;', (status, ingredient_id))
 
 
+def get_archived_picker_ingredients():
+    '''Archived ingredients in get_eligible_ingredients' row shape, for
+    the add-component picker to list (grayed) after the active ones.'''
+    sql = '''
+        SELECT i.Id, 'ingredient' AS Type, i.Name, i.Unit,
+            (SELECT t.name FROM tags t JOIN ingredient_tags_mapping itm ON itm.tag_id=t.id
+             WHERE itm.ingredient_id=i.Id AND t.kind='ingredient' LIMIT 1) AS TagName,
+            (SELECT t.color FROM tags t JOIN ingredient_tags_mapping itm ON itm.tag_id=t.id
+             WHERE itm.ingredient_id=i.Id AND t.kind='ingredient' LIMIT 1) AS TagColor,
+            i.Cost, i.Calories
+        FROM Ingredients i
+        WHERE i.status = 'archived'
+        ORDER BY i.Name COLLATE NOCASE
+    '''
+    return query(sql, rawdata=True)['data']
+
+
 def get_ingredient_prices(ingredient_id):
     '''Full price history, newest first, with supplier names.'''
     sql = '''
