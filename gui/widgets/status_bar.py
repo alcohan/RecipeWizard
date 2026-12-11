@@ -6,10 +6,15 @@ date, last backup, and an update link on the right when one is out.
 
 Each section is a QLabel so the main window can bump its text without
 rebuilding anything. refresh() recomputes all three from the DB.
+
+Shared library activity sits left of its chip: set_activity() shows a
+small progress bar (busy when there's no count) with what's happening;
+flash_shared() shows a result on the chip for a few seconds before the
+latest status comes back.
 '''
 
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QSizePolicy
+from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QProgressBar, QSizePolicy
 
 import db
 from utilities.backup import list_backups
@@ -40,6 +45,24 @@ class RecipeWizardStatusBar(QFrame):
                 border: 1px solid #ebe1cd;
                 border-radius: 4px;
             }
+            QFrame#RecipeWizardStatusBar QLabel[role="done"] {
+                color: #347200;
+                padding: 2px 10px;
+                border: 1px solid #b9d39f;
+                border-radius: 4px;
+                font-weight: 600;
+            }
+            QFrame#RecipeWizardStatusBar QProgressBar {
+                border: 1px solid #ebe1cd;
+                border-radius: 3px;
+                background: #ffffff;
+                max-height: 6px;
+                min-height: 6px;
+            }
+            QFrame#RecipeWizardStatusBar QProgressBar::chunk {
+                background: #347200;
+                border-radius: 2px;
+            }
             QFrame#RecipeWizardStatusBar QLabel[role="link"] {
                 color: #ffffff;
                 background: #347200;
@@ -67,6 +90,17 @@ class RecipeWizardStatusBar(QFrame):
         self._shared_label.setCursor(Qt.PointingHandCursor)
         self._shared_label.mousePressEvent = lambda _e: self.sharedClicked.emit()
         self._shared_label.hide()
+        # Shared library activity: hidden unless something is moving.
+        self._activity_label = QLabel('')
+        self._activity_label.hide()
+        self._activity_bar = QProgressBar()
+        self._activity_bar.setTextVisible(False)
+        self._activity_bar.setFixedWidth(90)
+        self._activity_bar.hide()
+        self._shared_text = None            # latest set_shared, shown again after a flash
+        self._flash_timer = QTimer(self)
+        self._flash_timer.setSingleShot(True)
+        self._flash_timer.timeout.connect(self._end_flash)
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(16, 6, 16, 6)
@@ -76,6 +110,8 @@ class RecipeWizardStatusBar(QFrame):
         layout.addWidget(self._backup_label)
         layout.addWidget(self._unsaved_label)
         layout.addStretch()
+        layout.addWidget(self._activity_label)
+        layout.addWidget(self._activity_bar)
         layout.addWidget(self._shared_label)
         layout.addWidget(self._update_label)
 
@@ -124,14 +160,48 @@ class RecipeWizardStatusBar(QFrame):
     def set_shared(self, text, attention=False):
         '''The shared library chip; None hides it. `attention` styles it
         like the update chip, for something to act on.'''
+        self._shared_text = (text, attention)
+        if self._flash_timer.isActive() and text is not None:
+            return                          # shown when the flash ends
+        self._show_shared(text, 'link' if attention else 'shared')
+
+    def _show_shared(self, text, role):
         if text is None:
             self._shared_label.hide()
             return
         self._shared_label.setText(text)
-        self._shared_label.setProperty('role', 'link' if attention else 'shared')
+        self._shared_label.setProperty('role', role)
         self._shared_label.style().unpolish(self._shared_label)
         self._shared_label.style().polish(self._shared_label)
         self._shared_label.show()
+
+    def flash_shared(self, text, ms=3000):
+        '''Show a result (say "Shared · Updated ✓") for `ms`, then the
+        latest status again.'''
+        self._show_shared(text, 'done')
+        self._flash_timer.start(ms)
+
+    def _end_flash(self):
+        if self._shared_text is not None:
+            text, attention = self._shared_text
+            self._show_shared(text, 'link' if attention else 'shared')
+
+    def set_activity(self, text, done=0, total=0):
+        '''Shared library work in progress: `text` with a bar, counted
+        when `total`, else busy. None hides it.'''
+        if text is None:
+            self._activity_label.hide()
+            self._activity_bar.hide()
+            return
+        if total:
+            self._activity_bar.setRange(0, total)
+            self._activity_bar.setValue(done)
+            text = f'{text} {done} of {total}'
+        else:
+            self._activity_bar.setRange(0, 0)       # busy
+        self._activity_label.setText(text)
+        self._activity_label.show()
+        self._activity_bar.show()
 
 
 def _latest_price_date():

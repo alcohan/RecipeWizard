@@ -146,14 +146,16 @@ Everything below `gui/` is Qt-free, matching `utilities/updates.py` and `utiliti
 - Not editing → nothing to ask; local changes simply stay local.
 - Offline → say so and close. The badge shows Unpublished changes next time.
 
-**Conflict prompt** (local changes + a newer version)
-- Viewer, or editing without write access:
-  - **Get the new version**: pull; local changes go to a safety backup.
-  - **Not now**: stay local; the badge keeps offering it.
-- Editing:
-  - **Keep mine**: publish over theirs, through the publish confirmation. Their version stays in `versions/`.
-  - **Take theirs**: pull; mine goes to a safety backup.
-  - **Combine**: snapshot mine → pull theirs → `restore_merge(my snapshot)` → publish confirmation. Their edits win, and my new items are added (the existing "current wins" merge rule with theirs as current). Show the `MergeReport` summary.
+**Conflict prompt** (local changes + a newer version), the same for editors and viewers:
+- **Merge**: a three-way merge against the base (the version last pulled or published, downloaded again from `versions/`). Items are ingredients and recipes, matched by name and compared with their tags, allergens and components:
+  - changed only here: mine; changed only there: theirs; changed the same way: either.
+  - changed on both sides differently, or changed here and deleted there: a conflict. The user checks the ones to keep mine; the rest keep theirs.
+  - deleted there and untouched here: stays deleted. Deleted here: not merged (theirs stays), and listed.
+  - everything else only here (tags, prices, …) is added as `restore_merge` does.
+  - Without the base (pruned), every item changed here that differs from theirs is a conflict.
+  - Steps: snapshot mine → pull theirs → `restore_merge(my snapshot, prefer=…, skip=…)`. The editor is then offered to publish; a viewer's merged changes stay local.
+- **Replace mine**: pull; mine goes to a safety backup.
+- **Not now**: stay local; the badge keeps offering it.
 
 **Migrations across versions**
 - A pull runs `setup.migrateDB()` through `restore_overwrite`.
@@ -183,7 +185,7 @@ Verify in slice 2, before anything else: with option A, do the `/drives/{drive_i
 ## Tests
 
 The suite stays offline:
-- `FolderRemote` tests: status table, automatic pull only when clean, publish→pull round trip, 412 → conflict, keep-mine / take-theirs / combine, publishing refused when not editing, photos uploaded only when missing, photos before pointer, prune keeps the pointed version, sha mismatch on download → error and library untouched, newer migrations → blocked, editor takeover.
+- `FolderRemote` tests: status table, automatic pull only when clean, publish→pull round trip, 412 → conflict, replace-mine / merge (conflicts, deletions, no base), publishing refused when not editing, photos uploaded only when missing, photos before pointer, prune keeps the pointed version, sha mismatch on download → error and library untouched, newer migrations → blocked, editor takeover.
 - `connection.py`: `.rwshare` validation and the round trip.
 - `graph.py` with a monkeypatched `requests.Session`: Retry-After handling, upload-session chunk boundaries, error mapping.
 - Auth stays mostly manual (needs the tenant). Unit-test only the "silent fails → AuthRequired" path with a fake MSAL app.
@@ -194,7 +196,7 @@ The suite stays offline:
 1. **Sync core**: `connection.py`, `remote.py` (`FolderRemote`), `sync.py`, tests. No network, no UI.
 2. **Graph + sign-in**: first the permissions spike (option A vs B against the tenant). Then `auth.py`, `graph.py`, `GraphRemote`, spec and requirements changes, the Configure › Shared library page (Connect, Start/Stop editing, manual Publish / Refresh, Create connection file). Verify a packaged build.
 3. **Behind the scenes**: automatic pull at startup and while running, poller, status badge, close reminder, editor heartbeat and takeover.
-4. **Conflicts and polish**: conflict prompt with Combine, prune, newer-migration block, `.rwshare` file association, Library health card ("Shared: published 2 h ago by …").
+4. **Conflicts and polish**: conflict prompt with Merge, prune, newer-migration block, `.rwshare` file association, Library health card ("Shared: published 2 h ago by …").
 
 ## Tenant setup (IT checklist)
 

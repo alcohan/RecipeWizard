@@ -92,9 +92,14 @@ class MainWindow(QMainWindow):
         self._resolving = False           # the conflict dialog (or what it started) is open
         self._auto_pull_after = 0.0       # monotonic time: after a failed auto-pull, wait for a later poll
         self._held = False                # the library is being replaced or published
-        self.status_bar.sharedClicked.connect(self._on_shared_chip)
+        # Held while the library is replaced: the status bar stays live
+        # for the progress, but its chips wait.
+        self.status_bar.sharedClicked.connect(lambda: None if self._held else self._on_shared_chip())
         self.shared.statusChanged.connect(self._on_shared_status)
         self.shared.editingLost.connect(self._on_shared_editing_lost)
+        self.shared.progress.connect(self._on_shared_progress)
+        self.shared.busyChanged.connect(self._on_shared_busy)
+        self.shared.photosArrived.connect(self._on_shared_photos)
         self._on_shared_status(None)
         self.shared.start_background()
 
@@ -141,7 +146,7 @@ class MainWindow(QMainWindow):
         if self._publishing_on_close:      # closes by itself when the publish ends
             event.ignore()
             return
-        if self._held:                     # a pull or combine is replacing the library
+        if self._held:                     # a pull or merge is replacing the library
             QMessageBox.information(self, 'Shared Library', 'Wait for the shared library to finish.')
             event.ignore()
             return
@@ -208,7 +213,7 @@ class MainWindow(QMainWindow):
         self._progress('Checking library health…', 0.82)
 
         self.status_bar = RecipeWizardStatusBar()
-        self.status_bar.updateClicked.connect(self._on_show_update)
+        self.status_bar.updateClicked.connect(lambda: None if self._held else self._on_show_update())
 
         central = QWidget()
         outer = QVBoxLayout(central)
@@ -960,6 +965,23 @@ class MainWindow(QMainWindow):
         elif status.state == sync.DIVERGED:
             self._ask_conflict_once(status)
 
+    def _on_shared_progress(self, done, total, text):
+        '''Pulls, publishes and photo downloads say how far they are;
+        background checks don't, so being offline stays quiet.'''
+        if self.shared.busy:
+            self.status_bar.set_activity(text, done, total)
+
+    def _on_shared_busy(self, busy):
+        if not busy:
+            self.status_bar.set_activity(None)
+
+    def _on_shared_photos(self, n):
+        '''Photos came in the background: show them, unless a dialog is
+        open (they show at the next refresh then).'''
+        if QApplication.activeModalWidget() is None and not self._held:
+            self.refresh()
+        self.status_bar.flash_shared(f"Shared · {n} photo{'s' if n != 1 else ''} downloaded ✓")
+
     def _ask_conflict_once(self, status):
         '''Ask about local changes vs a newer version once per version,
         when nothing is open; otherwise the chip offers it.'''
@@ -1004,6 +1026,7 @@ class MainWindow(QMainWindow):
                 return
             self._auto_pull_skip = None
             self.library_replaced()
+            self.status_bar.flash_shared('Shared · Updated ✓')
 
         if self.shared.pull(pulled, clean_only=True):
             self._hold_for_shared('Shared · Updating…')
@@ -1085,7 +1108,7 @@ class MainWindow(QMainWindow):
         return state.base_version if state else None
 
     def _replaced_anyway(self, before):
-        '''After a failed pull or combine: if the library was replaced
+        '''After a failed pull or merge: if the library was replaced
         before the failure, the views still need to reload.'''
         if self._shared_base() != before:
             self.library_replaced()
@@ -1094,14 +1117,20 @@ class MainWindow(QMainWindow):
         '''While the library is being replaced, or published on the way
         out: nothing here may change it.'''
         self._held = True
-        self.centralWidget().setEnabled(False)
+        self._set_content_enabled(False)
         self.menuBar().setEnabled(False)
         self.status_bar.set_shared(text)
 
     def _release_for_shared(self):
         self._held = False
-        self.centralWidget().setEnabled(True)
+        self._set_content_enabled(True)
         self.menuBar().setEnabled(True)
+
+    def _set_content_enabled(self, enabled):
+        '''Everything but the status bar, which shows the progress (and
+        has nothing that changes the library).'''
+        self.app_header.setEnabled(enabled)
+        self.stack.setEnabled(enabled)
 
     def _when_shared_idle(self, fn):
         '''Run fn now, or as soon as the shared library's current call
@@ -1186,6 +1215,7 @@ class MainWindow(QMainWindow):
                 self._replaced_anyway(before)
                 return self._shared_error(title, error)
             self.library_replaced()
+            self.status_bar.flash_shared('Shared · Updated ✓')
             if result and result.get('safety'):
                 QMessageBox.information(self, title, 'Updated. Your changes are in the backup '
                                         f'{os.path.basename(result["safety"])}.')
@@ -1226,24 +1256,37 @@ class MainWindow(QMainWindow):
             changes = None
         self._resolving = True
         try:
-            choice = sync_conflict.ask(self, status, self.shared.editing, changes)
+            choice = sync_conflict.ask(self, status, changes)
         finally:
             self._resolving = False
         if choice is None:
             return
-        if choice == sync_conflict.KEEP_MINE:
-            return self._confirm_publish('Publish Shared Library', changes, status)
-        # Theirs and Combine replace the library: open recipes close first.
+        # Both replace the library: open recipes close first.
         if not self.recipes_tab.close_all_tabs():
             return
         if choice == sync_conflict.THEIRS:
             return self._pull_now(title)
 
+        def planned(plan, error):
+            self._release_for_shared()
+            if error is not None:
+                return self._shared_error(title, error)
+            use_mine = sync_conflict.pick_conflicts(self, plan)
+            if use_mine is None:
+                return
+            # A background check may have started while choosing.
+            self._when_shared_idle(lambda: self._merge(plan, use_mine))
+
+        if self.shared.plan_merge(planned):
+            self._hold_for_shared('Shared · Checking for conflicts…')
+
+    def _merge(self, plan, use_mine):
+        title = 'Shared Library'
         before = self._shared_base()
 
-        def combined(result, error):
+        def merged(result, error):
             self._release_for_shared()
-            if isinstance(error, sync.CombineFailed):
+            if isinstance(error, sync.MergeFailed):
                 self.library_replaced()         # theirs is here; mine is in the saved backup
             elif error is not None:
                 self._replaced_anyway(before)
@@ -1251,12 +1294,14 @@ class MainWindow(QMainWindow):
                 return self._shared_error(title, error)
             report, saved = result
             self.library_replaced()
-            if sync_conflict.confirm_combined(self, self.shared.connection.display_name, report, saved,
-                                              changes):
+            self.status_bar.flash_shared('Shared · Merged ✓')
+            editing = self.shared.editing
+            if sync_conflict.merged(self, self.shared.connection.display_name, plan, report, use_mine,
+                                    saved, editing):
                 self.shared.publish(self._published('Publish Shared Library'))
 
-        if self.shared.combine(combined):
-            self._hold_for_shared('Shared · Combining…')
+        if self.shared.merge(plan, use_mine, merged):
+            self._hold_for_shared('Shared · Merging…')
 
     def _published(self, title):
         def done(_pointer, error):
@@ -1264,7 +1309,8 @@ class MainWindow(QMainWindow):
                 # Someone published in the meantime: back to the choice.
                 return self._on_shared_conflict()
             if error is not None:
-                self._shared_error(title, error)
+                return self._shared_error(title, error)
+            self.status_bar.flash_shared('Shared · Published ✓')
         return done
 
     def _on_shared_publish(self):
@@ -1291,15 +1337,9 @@ class MainWindow(QMainWindow):
 
         self.shared.prepare_publish(prepared)
 
-    def _confirm_publish(self, title, changes, over=None):
-        '''The publish confirmation; `over` is the newer status when
-        publishing mine over theirs (Keep mine).'''
+    def _confirm_publish(self, title, changes):
         unsaved = sum(e.dirty_count() for e in self.recipes_tab.editor_tabs.editors())
         text = (changes.summary() if changes else '') or 'No changes since the last publish.'
-        if over is not None:
-            who = (over.published or {}).get('published_by') or 'the newer'
-            text += (f"\n\nThis replaces {who}'s version for everyone; "
-                     'theirs stays in the version history.')
         if unsaved:
             text += "\n\nUnsaved edits in open recipes aren't included."
         box = QMessageBox(QMessageBox.Question, title,
@@ -1307,13 +1347,12 @@ class MainWindow(QMainWindow):
         box.setInformativeText(text)
         if changes:
             box.setDetailedText(changes.details())
-        publish = box.addButton('Publish mine' if over is not None else 'Publish', QMessageBox.AcceptRole)
+        publish = box.addButton('Publish', QMessageBox.AcceptRole)
         box.addButton(QMessageBox.Cancel)
         box.setDefaultButton(QMessageBox.Cancel)
         box.exec()
         if box.clickedButton() is publish:
-            self.shared.publish(self._published(title), force=over is not None,
-                                replacing=(over.published or {}).get('version') if over is not None else None)
+            self.shared.publish(self._published(title))
 
     def _on_reset_clean(self):
         confirm = QMessageBox.warning(

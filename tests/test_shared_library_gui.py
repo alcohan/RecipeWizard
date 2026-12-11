@@ -277,21 +277,25 @@ def _diverged(qapp, service, tmp_path, lib):
     return bea
 
 
-def test_combine_keeps_theirs_and_adds_mine(qapp, service, tmp_path, lib):
+def test_merge_keeps_theirs_and_adds_mine(qapp, service, tmp_path, lib):
     import sqlite3
     _diverged(qapp, service, tmp_path, lib)
     service.start_editing(lambda r, e: None)
     wait(qapp, service)
     assert service.status.state == sync.DIVERGED
     got = []
-    service.combine(lambda r, e: got.append((r, e)))
+    service.plan_merge(lambda p, e: got.append((p, e)))
     wait(qapp, service)
-    (report, saved), error = got[0]
+    plan, error = got[0]
+    assert error is None and not plan.conflicts
+    service.merge(plan, [], lambda r, e: got.append((r, e)))
+    wait(qapp, service)
+    (report, saved), error = got[1]
     assert error is None and os.path.isfile(saved)
     assert 'Mine' in report.added['recipes']
     names = {r[0] for r in sqlite3.connect(lib.path).execute('SELECT Name FROM Recipes')}
     assert {'Greek', 'Mine'} <= names
-    assert service.status.state == sync.DIRTY          # combined, not yet published
+    assert service.status.state == sync.DIRTY          # merged, not yet published
     service.publish(lambda p, e: got.append(e))
     wait(qapp, service)
     assert got[-1] is None and service.status.state == sync.UP_TO_DATE
@@ -314,15 +318,48 @@ def test_conflict_choices(qapp, monkeypatch):
     status = sync.Status(sync.DIVERGED, True, {'published_by': 'Bea', 'published_at': '2026-12-10T15:30:00Z'})
     changes = sync.Changes(recipes=['Mine'])
     seen = []
-    _clicking(monkeypatch, 'Combine', seen)
-    assert sync_conflict.ask(None, status, True, changes) == sync_conflict.COMBINE
-    assert set(seen[0]) == {'Combine', 'Take theirs', 'Keep mine', 'Not now'} and seen[1] == 'Not now'
-    seen.clear()
-    _clicking(monkeypatch, 'Get the new version', seen)
-    assert sync_conflict.ask(None, status, False, changes) == sync_conflict.THEIRS
-    assert set(seen[0]) == {'Get the new version', 'Not now'}
+    _clicking(monkeypatch, 'Merge', seen)
+    assert sync_conflict.ask(None, status, changes) == sync_conflict.MERGE
+    assert set(seen[0]) == {'Merge', 'Replace mine', 'Not now'} and seen[1] == 'Not now'
+    _clicking(monkeypatch, 'Replace mine', [])
+    assert sync_conflict.ask(None, status, changes) == sync_conflict.THEIRS
     _clicking(monkeypatch, 'Not now', [])
-    assert sync_conflict.ask(None, status, True, changes) is None
+    assert sync_conflict.ask(None, status, changes) is None
+
+
+def _plan():
+    plan = sync.MergePlan({'published_by': 'Bea'})
+    plan.conflicts = [('recipes', 'Cobb'), ('ingredients', 'Kale'), ('recipes', 'Salad')]
+    plan.deleted_there = {('recipes', 'Salad')}
+    plan.deleted_here = [('recipes', 'Soup')]
+    return plan
+
+
+def test_conflict_dialog_checks_the_ones_to_keep_mine(qapp):
+    from PySide6.QtCore import Qt
+    from gui.dialogs import sync_conflict
+    dialog = sync_conflict.ConflictDialog(_plan())
+    labels = [dialog.list.item(i).text() for i in range(dialog.list.count())]
+    assert labels == ['Recipe: Cobb', 'Ingredient: Kale', 'Recipe: Salad (deleted in theirs)']
+    assert dialog.mine() == []
+    dialog.list.item(1).setCheckState(Qt.Checked)
+    assert dialog.mine() == [('ingredients', 'Kale')]
+    assert sync_conflict.pick_conflicts(None, sync.MergePlan({})) == []
+
+
+def test_merge_details_say_where_each_item_came_from():
+    from gui.dialogs import sync_conflict
+    from utilities import backup
+    report = backup.MergeReport()
+    report.added['recipes'] = ['Mine']
+    report.replaced['ingredients'] = ['Kale']
+    details = sync_conflict.merge_details(_plan(), report, [('ingredients', 'Kale')], 'before.rwbackup')
+    assert 'Added from yours, recipes (1):\n    Mine' in details
+    assert 'Yours kept, ingredients (1):\n    Kale' in details
+    assert 'Theirs kept, recipes (2):\n    Cobb\n    Salad' in details
+    assert 'Deleted here, still in theirs, recipes (1):\n    Soup' in details
+    assert sync_conflict.merge_summary(_plan(), report, [('ingredients', 'Kale')]).startswith(
+        'Your changes kept: 2 items.')
 
 
 def test_health_card_follows_the_shared_library(qapp, service, tmp_path):
@@ -354,14 +391,71 @@ def test_opening_another_library_asks_first(qapp, service, tmp_path, monkeypatch
     assert len(asked) == 1 and 'Already connected' in page.message.text()
 
 
-def test_combine_names_changes_it_could_not_keep():
-    from gui.dialogs import sync_conflict
-    from utilities import backup
-    report = backup.MergeReport()
-    report.added['recipes'] = ['Mine']
-    report.kept['recipes'] = ['Cobb', 'Greek']
-    changes = sync.Changes(recipes=['Cobb', 'Mine'], archived={'recipes': ['Greek']})
-    assert sync_conflict.not_kept(report, changes) == {'recipes': ['Cobb', 'Greek']}
-    assert sync_conflict.not_kept(report, None) == {}
-    assert 'Your changes not kept, recipes (2)' in sync_conflict.combine_details(
-        report, 'before.rwbackup', sync_conflict.not_kept(report, changes))
+def _settle(qapp, service, rounds=5):
+    for _ in range(rounds):
+        wait(qapp, service)
+        qapp.processEvents()
+
+
+def test_photos_come_after_the_pull_in_the_background(qapp, service, tmp_path, lib):
+    from PIL import Image
+    _connected(qapp, service, tmp_path)
+    _settle(qapp, service)
+    bea = _other(service, tmp_path, lib.path)
+    os.makedirs(bea.images_dir)
+    for n in range(2):
+        Image.new('RGB', (8, 8)).save(os.path.join(bea.images_dir, f'p{n}.png'))
+    bea.start_editing()
+    _add_recipe(bea.db_path, 'Greek')
+    bea.publish()
+    here = tmp_path / 'here'
+    for name in ('images_dir', 'recipe_images_dir', 'branding_dir'):
+        (here / name).mkdir(parents=True)
+        setattr(service.lib, name, str(here / name))
+    progress, arrived, pulled = [], [], []
+    service.progress.connect(lambda d, t, text: progress.append((d, t, text)))
+    service.photosArrived.connect(arrived.append)
+    service.pull(lambda r, e: pulled.append((r, e)))
+    wait(qapp, service)
+    (result, error), = pulled
+    assert error is None and result['photos'] == 0          # not inside the pull
+    _settle(qapp, service)
+    assert arrived == [2]
+    assert sorted(os.listdir(here / 'images_dir')) == ['p0.png', 'p1.png']
+    assert any(text == 'Downloading' for _, _, text in progress)
+    assert (1, 2, 'Downloading photos') in progress
+    assert not service.photos_pending
+
+
+def test_offline_photos_wait_quietly(qapp, service, tmp_path):
+    _connected(qapp, service, tmp_path)
+    _settle(qapp, service)
+    service.photos_pending = True
+    progress = []
+    service.progress.connect(lambda *a: progress.append(a))
+    service._after_check(sync.Status(sync.OFFLINE))
+    _settle(qapp, service)
+    assert service.photos_pending and progress == []
+
+
+def test_status_bar_activity_and_flash(qapp):
+    import time
+    from gui.widgets.status_bar import RecipeWizardStatusBar
+    bar = RecipeWizardStatusBar()
+    bar.set_activity('Downloading photos', 3, 40)
+    assert bar._activity_label.text() == 'Downloading photos 3 of 40'
+    assert (bar._activity_bar.minimum(), bar._activity_bar.maximum(), bar._activity_bar.value()) == (0, 40, 3)
+    bar.set_activity('Downloading')
+    assert bar._activity_bar.maximum() == 0                  # busy, no count
+    bar.set_activity(None)
+    assert not bar._activity_label.isVisibleTo(bar) and not bar._activity_bar.isVisibleTo(bar)
+
+    bar.set_shared('Shared · Up to date')
+    bar.flash_shared('Shared · Updated ✓', ms=50)
+    bar.set_shared('Shared · Local changes')                 # arrives during the flash
+    assert bar._shared_label.text() == 'Shared · Updated ✓'
+    end = time.time() + 2
+    while time.time() < end and bar._shared_label.text() != 'Shared · Local changes':
+        qapp.processEvents()
+        time.sleep(0.01)
+    assert bar._shared_label.text() == 'Shared · Local changes'

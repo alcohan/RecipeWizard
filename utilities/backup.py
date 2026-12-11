@@ -458,6 +458,8 @@ class MergeReport:
     def __init__(self):
         self.added = {k: [] for k, _ in self.KINDS}
         self.kept = {k: [] for k, _ in self.KINDS}
+        self.replaced = {k: [] for k in ITEM_KINDS}   # here, but the backup's version taken (prefer)
+        self.skipped = {k: [] for k in ITEM_KINDS}    # only in the backup, left out (skip)
         self.prices_added = 0
         self.images_copied = 0
         self.logo_copied = False
@@ -465,7 +467,8 @@ class MergeReport:
         self.safety = None
 
     def as_dict(self):
-        return {'added': self.added, 'kept': self.kept, 'prices_added': self.prices_added,
+        return {'added': self.added, 'kept': self.kept, 'replaced': self.replaced, 'skipped': self.skipped,
+                'prices_added': self.prices_added,
                 'images_copied': self.images_copied, 'logo_copied': self.logo_copied,
                 'notes': self.notes, 'safety': self.safety}
 
@@ -496,17 +499,102 @@ def _norm(text):
     return ' '.join(str(text or '').split()).casefold()
 
 
+# --- item fingerprints, for merging two changed copies of a library ----------
+
+ITEM_KINDS = ('ingredients', 'recipes')
+_FINGERPRINT_SKIP = {'id', 'updated_at', 'cost_snapshot', 'cost_snapshot_at'}
+
+
+def _row_values(con, table):
+    '''{id: (values...)} of a table's stored columns, minus ids and
+    bookkeeping (columns in name order).'''
+    cols = sorted((r[1] for r in con.execute(f'PRAGMA table_xinfo("{table}");')
+                   if r[6] == 0 and r[1].lower() not in _FINGERPRINT_SKIP), key=str.lower)
+    select = ', '.join(f'"{c}"' for c in cols)
+    return {r[0]: tuple(r[1:]) for r in con.execute(f'SELECT Id, {select} FROM "{table}";')}
+
+
+def item_fingerprints(db_path):
+    '''{'ingredients'/'recipes': {normalized name: (name, digest)}}: each
+    item's content with what it links to by name (tags, allergens,
+    components), so one item compares equal across libraries whatever
+    its ids. Compare only libraries migrated to the same schema.'''
+    import hashlib
+    uri = 'file:' + os.path.abspath(db_path).replace('\\', '/') + '?mode=ro'
+    con = sqlite3.connect(uri, uri=True)
+    try:
+        tags = {r[0]: (r[1], r[2]) for r in con.execute('SELECT id, kind, name FROM tags;')}
+        allergens = {r[0]: r[1] for r in con.execute('SELECT id, name FROM allergens;')}
+        names = {kind: {r[0]: r[1] for r in con.execute(f'SELECT Id, Name FROM {table};')}
+                 for kind, table in (('ingredients', 'Ingredients'), ('recipes', 'Recipes'))}
+        links = {kind: collections.defaultdict(list) for kind in ITEM_KINDS}
+        for tag_id, ing in con.execute('SELECT tag_id, ingredient_id FROM ingredient_tags_mapping;'):
+            links['ingredients'][ing].append(('tag', tags.get(tag_id)))
+        for allergen_id, ing, facility in con.execute(
+                'SELECT allergen_id, ingredient_id, facility FROM ingredient_allergens;'):
+            links['ingredients'][ing].append(('allergen', allergens.get(allergen_id), facility or 0))
+        for tag_id, rec in con.execute('SELECT tag_id, recipe_id FROM recipe_tags_mapping;'):
+            links['recipes'][rec].append(('tag', tags.get(tag_id)))
+        conn_cols = sorted((r[1] for r in con.execute('PRAGMA table_info(Connections);')
+                            if r[1] not in ('ParentRecipe', 'ChildRecipe', 'ChildIngredient',
+                                            'from_template_tag_id')), key=str.lower)
+        select = ', '.join(f'"{c}"' for c in conn_cols)
+        for row in con.execute('SELECT ParentRecipe, ChildRecipe, ChildIngredient, from_template_tag_id'
+                               f'{", " + select if select else ""} FROM Connections;'):
+            parent, child_rec, child_ing, template = row[:4]
+            links['recipes'][parent].append((
+                'component', names['recipes'].get(child_rec), names['ingredients'].get(child_ing),
+                tags.get(template)) + tuple(row[4:]))
+        for rec, kind, child, shown in con.execute(
+                'SELECT recipe_id, kind, child_id, shown FROM recipe_print_cards;'):
+            child_name = names['ingredients' if kind == 'ingredient' else 'recipes'].get(child)
+            links['recipes'][rec].append(('card', kind, child_name, shown))
+        out = {}
+        for kind, table in (('ingredients', 'Ingredients'), ('recipes', 'Recipes')):
+            rows = _row_values(con, table)
+            out[kind] = {}
+            for item_id, values in rows.items():
+                name = names[kind][item_id]
+                digest = hashlib.sha256(repr((values, sorted(map(repr, links[kind][item_id]))))
+                                        .encode('utf-8')).hexdigest()
+                out[kind][_norm(name)] = (name, digest)
+        return out
+    finally:
+        con.close()
+
+
+def backup_fingerprints(path):
+    '''item_fingerprints() of a backup file, migrated first.'''
+    info = read_backup(path)
+    with tempfile.TemporaryDirectory(prefix='rwprint-') as tmp:
+        db = _extract_db(info, tmp)
+        setup.migrateDB(db)
+        return item_fingerprints(db)
+
+
 class _Merger:
     '''One merge, in one transaction on the library with the backup
     attached as `src`. Each kind maps src ids to library ids: a name
     match maps to the existing row (kept as it is); otherwise the row
     is copied in and maps to the new id.'''
 
-    def __init__(self, con, report, src_had):
+    def __init__(self, con, report, src_had, prefer=None, skip=None):
         self.con = con
         self.report = report
         self.src_had = src_had   # tables / markers the backup had before migrating
         self.maps = {}
+        # {kind: {normalized name}}: ingredients and recipes whose backup
+        # version replaces the one here, and ones not to add.
+        self.prefer = {k: set((prefer or {}).get(k) or ()) for k in ITEM_KINDS}
+        self.skip = {k: set((skip or {}).get(k) or ()) for k in ITEM_KINDS}
+
+    def overwrite(self, table, row, item_id):
+        '''Give main.table's row `item_id` the backup row's values; its
+        id stays, so what uses it still does.'''
+        main_cols = {c.lower(): c for c in self._insertable(table)}
+        data = {k.lower(): v for k, v in row.items() if k.lower() in main_cols and k.lower() != 'id'}
+        sets = ', '.join(f'"{main_cols[k]}" = ?' for k in data)
+        self.con.execute(f'UPDATE main."{table}" SET {sets} WHERE Id = ?;', [*data.values(), item_id])
 
     def cols(self, schema, table):
         return [r[1] for r in self.con.execute(f'PRAGMA {schema}.table_info("{table}");')]
@@ -656,16 +744,25 @@ class _Merger:
         added = []
         for row in self.src_rows('Ingredients', 'Id'):
             key = _norm(row['Name'])
-            if key in have:
+            if key in have and key in self.prefer['ingredients']:
+                m[row['Id']] = have[key]
+                self.overwrite('Ingredients', row, have[key])
+                self.con.execute('DELETE FROM main.ingredient_tags_mapping WHERE ingredient_id = ?;', (have[key],))
+                self.con.execute('DELETE FROM main.ingredient_allergens WHERE ingredient_id = ?;', (have[key],))
+                added.append(row['Id'])
+                self.report.replaced['ingredients'].append(row['Name'])
+            elif key in have:
                 m[row['Id']] = have[key]
                 self.report.kept['ingredients'].append(row['Name'])
+            elif key in self.skip['ingredients']:
+                self.report.skipped['ingredients'].append(row['Name'])
             else:
                 m[row['Id']] = have[key] = self.insert('Ingredients', row, skip=('Id',))
                 added.append(row['Id'])
                 self.report.added['ingredients'].append(row['Name'])
         tags, allergens = self.maps['tags'], self.maps['allergens']
         has_allergens = self.src_has('ingredient_allergens')
-        for src_id in added:
+        for src_id in added:      # and replaced: their links were cleared above
             new_id = m[src_id]
             for (tag_id,) in self.con.execute(
                     'SELECT tag_id FROM src.ingredient_tags_mapping WHERE ingredient_id = ?;', (src_id,)):
@@ -721,9 +818,19 @@ class _Merger:
         added = []
         for row in self.src_rows('Recipes', 'Id'):
             key = _norm(row['Name'])
-            if key in have:
+            if key in have and key in self.prefer['recipes']:
+                m[row['Id']] = rid = have[key]
+                self.overwrite('Recipes', row, rid)
+                for table, col in (('Connections', 'ParentRecipe'), ('recipe_tags_mapping', 'recipe_id'),
+                                   ('recipe_print_cards', 'recipe_id')):
+                    self.con.execute(f'DELETE FROM main."{table}" WHERE {col} = ?;', (rid,))
+                added.append(row)
+                self.report.replaced['recipes'].append(row['Name'])
+            elif key in have:
                 m[row['Id']] = have[key]
                 self.report.kept['recipes'].append(row['Name'])
+            elif key in self.skip['recipes']:
+                self.report.skipped['recipes'].append(row['Name'])
             else:
                 m[row['Id']] = have[key] = self.insert('Recipes', row, skip=('Id',))
                 added.append(row)
@@ -955,14 +1062,19 @@ def _num(value):
 
 
 def restore_merge(path, db_path=None, images_dir=None, progress=None, safety=True, branding_dir=None,
-                  recipe_images_dir=None):
+                  recipe_images_dir=None, prefer=None, skip=None):
     '''Add what's in the backup to the library without changing or
     deleting anything here. Matched by name (tags by kind and name,
     diets by key or name); on a match the current one stays and the
     backup's is listed as kept. Photos are copied only where no file of
     that name exists. All or nothing: on any error the library is as it
     was. Unless safety is False, the current library is backed up
-    first. Returns a MergeReport.'''
+    first. Returns a MergeReport.
+
+    For merging two changed copies: `prefer` {'ingredients'/'recipes':
+    {normalized name}} takes the backup's version of those items over
+    the one here (their components, tags and allergens too); `skip`
+    leaves those out when they aren't here.'''
     db_path = db_path or config.DATABASE
     images_dir = images_dir or config.INGREDIENTS_PATH
     branding_dir = branding_dir or config.BRANDING_PATH
@@ -984,7 +1096,7 @@ def restore_merge(path, db_path=None, images_dir=None, progress=None, safety=Tru
             con.execute('ATTACH DATABASE ? AS src;', (incoming,))
             con.execute('BEGIN IMMEDIATE;')
             try:
-                _Merger(con, report, src_had).run()
+                _Merger(con, report, src_had, prefer, skip).run()
                 con.execute('COMMIT;')
             except BaseException:
                 con.execute('ROLLBACK;')
