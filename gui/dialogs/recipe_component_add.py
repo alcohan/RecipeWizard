@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
 
 import config
 import db
+from gui.dialogs.archive_confirm import ask_archived_duplicate, confirm_restore_ingredient
 from gui.widgets.wedge_view import WedgeView
 from utilities import fuzzy
 from gui.widgets.text_fit import elide, text_width
@@ -48,6 +49,10 @@ _DEFAULT_TAG_COLOR = '#94a3b8'
 
 _ROW_ROLE = Qt.UserRole          # (id, mode, name, unit, tag, color, cost, kcal)
 _EXISTING_ROLE = Qt.UserRole + 1  # qty already in the recipe, or None
+_ARCHIVED_ROLE = Qt.UserRole + 2  # True for an archived ingredient
+# Archived rows draw faded, as in the Ingredients table.
+_ARCHIVED_OPACITY = 0.45
+_ARCHIVED_MARK = ' · archived'
 
 
 def _tint(hex_color, amount=0.22):
@@ -85,6 +90,7 @@ class _MatchDelegate(QStyledItemDelegate):
             return
         _id, mode, name, unit, tag_name, tag_color, cost, kcal = row
         existing = index.data(_EXISTING_ROLE)
+        archived = bool(index.data(_ARCHIVED_ROLE))
         rect = option.rect.adjusted(2, 2, -2, -2)
 
         painter.save()
@@ -95,6 +101,8 @@ class _MatchDelegate(QStyledItemDelegate):
             painter.setBrush(QColor(_SELECTED_BG))
             painter.drawRoundedRect(QRectF(rect), 8, 8)
             painter.fillRect(rect.x(), rect.y() + 2, 3, rect.height() - 4, QColor(_ROMAINE))
+        if archived:
+            painter.setOpacity(_ARCHIVED_OPACITY)
 
         base = QFont(option.font)
         small = QFont(option.font)
@@ -146,10 +154,16 @@ class _MatchDelegate(QStyledItemDelegate):
         if selected:
             base.setWeight(QFont.DemiBold)
         painter.setFont(base)
-        painter.setPen(QColor(_MUTED if existing is not None else _KALE))
+        painter.setPen(QColor(_MUTED if existing is not None or archived else _KALE))
         name_w = rect.right() - self.PAD_X - meta_w - 12 - x
-        elided = elide(painter.font(), name, max(0, name_w))
+        mark_w = text_width(small, _ARCHIVED_MARK) if archived else 0
+        elided = elide(painter.font(), name, max(0, name_w - mark_w))
         painter.drawText(x, rect.y(), name_w, rect.height(), Qt.AlignVCenter | Qt.AlignLeft, elided)
+        if archived:
+            painter.setFont(small)
+            painter.setPen(QColor(_MUTED))
+            painter.drawText(x + text_width(base, elided), rect.y(), mark_w, rect.height(),
+                             Qt.AlignVCenter | Qt.AlignLeft, _ARCHIVED_MARK)
         painter.restore()
 
     def sizeHint(self, option, index):
@@ -378,6 +392,9 @@ class RecipeComponentAddDialog(QDialog):
             row[1] == 'recipe',
             0 if row[1] == 'recipe' else cat_order.get(row[4], len(cat_order)),
             (row[2] or '').casefold()))
+        # Archived ingredients last, shown only when searching, so a
+        # name that already exists isn't created again.
+        archived = db.get_archived_picker_ingredients()
         self._existing = {}
         self._recipe = None
         self._recipe_allergens = set()
@@ -390,13 +407,14 @@ class RecipeComponentAddDialog(QDialog):
             self._recipe_allergens = set(db.get_recipe_allergens(self.recipe_id))
 
         self.results.clear()
-        for row in eligible:
+        for row, is_archived in [(r, False) for r in eligible] + [(r, True) for r in archived]:
             child_id, mode, name, unit, tag_name = row[:5]
             item = QListWidgetItem()
             # Item text is the filter target: name, unit, and the pill's
             # visible word (category, or "sub-recipe").
             item.setText(' '.join(filter(None, [name, unit, 'sub-recipe' if mode == 'recipe' else tag_name])))
             item.setData(_ROW_ROLE, tuple(row))
+            item.setData(_ARCHIVED_ROLE, is_archived)
             existing = self._existing.get((mode, child_id))
             item.setData(_EXISTING_ROLE, existing)
             if existing is not None:
@@ -423,12 +441,17 @@ class RecipeComponentAddDialog(QDialog):
         for i in range(self.results.count()):
             item = self.results.item(i)
             mode = item.data(_ROW_ROLE)[1]
+            archived = bool(item.data(_ARCHIVED_ROLE))
             score = fuzzy.score(needle, item.text()) if needle else 0
-            hide = score is None or (self._kind != 'all' and mode != self._kind)
+            hide = (score is None or (self._kind != 'all' and mode != self._kind)
+                    or (archived and not needle))
             item.setHidden(hide)
             shown += not hide
-            if not hide and needle and item.flags() & Qt.ItemIsEnabled and (best is None or score < best[0]):
-                best = (score, i)
+            # Enter adds the closest active match; an archived one only
+            # when nothing active matches.
+            rank = (archived, score)
+            if not hide and needle and item.flags() & Qt.ItemIsEnabled and (best is None or rank < best[0]):
+                best = (rank, i)
         self.match_label.setText(f"{shown} match{'es' if shown != 1 else ''}" if needle else '')
         current = self.results.currentItem()
         if best is not None:
@@ -530,6 +553,10 @@ class RecipeComponentAddDialog(QDialog):
             self.qty_edit.setFocus()
             return
         row = current.data(_ROW_ROLE)
+        if current.data(_ARCHIVED_ROLE):
+            if not confirm_restore_ingredient(self, row[2]):
+                return
+            db.set_ingredient_status(row[0], 'active')
         if self._on_add is None:
             self.selected = row
             self.qty = qty
@@ -551,13 +578,27 @@ class RecipeComponentAddDialog(QDialog):
         dialog with the name filled in (and the USDA lookup already
         searching it); the new ingredient comes back selected.'''
         from gui.dialogs.ingredient_new import IngredientNewDialog
-        dlg = IngredientNewDialog(parent=self, name=self.filter_edit.text().strip())
+        text = self.filter_edit.text().strip()
+        archived = next((r for r in db.get_archived_picker_ingredients()
+                         if (r[2] or '').strip().casefold() == text.casefold()), None)
+        if archived is not None:
+            choice = ask_archived_duplicate(self, archived[2])
+            if choice == 'restore':
+                db.set_ingredient_status(archived[0], 'active')
+                self._select_new(archived[0])
+            if choice != 'create':
+                return
+        dlg = IngredientNewDialog(parent=self, name=text)
         if dlg.exec() != QDialog.Accepted or not dlg.new_id:
             return
+        self._select_new(dlg.new_id)
+
+    def _select_new(self, ingredient_id):
+        '''Clear the search and land on this ingredient, ready for a qty.'''
         self._allergen_maps = db.get_component_allergen_maps()
         self.filter_edit.blockSignals(True)
         self.filter_edit.clear()
         self.filter_edit.blockSignals(False)
-        self._load(select_key=('ingredient', dlg.new_id))
+        self._load(select_key=('ingredient', ingredient_id))
         self.qty_edit.setFocus()
         self.qty_edit.selectAll()
