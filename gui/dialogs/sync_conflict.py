@@ -1,14 +1,20 @@
 '''Local changes and a newer shared version: what to do.
 
-ask() returns THEIRS, KEEP_MINE, COMBINE or None (not now). Viewers
-only get the new version or wait. combine_summary() is the publish
-prompt after a Combine.
+ask() returns MERGE, THEIRS or None (not now), for editors and viewers
+alike. pick_conflicts() asks which side wins where both changed the
+same item; merged() reports the result (and, for the editor, offers to
+publish it).
 '''
-from PySide6.QtWidgets import QMessageBox
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (
+    QDialog, QDialogButtonBox, QLabel, QListWidget, QListWidgetItem, QMessageBox, QVBoxLayout,
+)
 
 from utilities import backup
 
-THEIRS, KEEP_MINE, COMBINE = 'theirs', 'keep_mine', 'combine'
+MERGE, THEIRS = 'merge', 'theirs'
+
+_KIND = {'recipes': 'Recipe', 'ingredients': 'Ingredient'}
 
 
 def _when(iso):
@@ -16,82 +22,140 @@ def _when(iso):
     return when(iso)
 
 
-def ask(parent, status, editing, changes):
+def _who(published):
+    return (published or {}).get('published_by') or 'Someone'
+
+
+def ask(parent, status, changes):
     pub = status.published or {}
-    who = pub.get('published_by') or 'Someone'
     box = QMessageBox(QMessageBox.Question, 'Shared Library',
-                      f'{who} published a newer version ({_when(pub.get("published_at"))}).', parent=parent)
+                      f'{_who(pub)} published a newer version ({_when(pub.get("published_at"))}).',
+                      parent=parent)
     mine = changes.summary() if changes else ''
-    lines = [f'Your changes here: {mine}.' if mine else 'You have changes here.']
-    if editing:
-        lines.append("Combine keeps theirs and adds what only you have; your edits to items "
-                     "you both have aren't kept. Combine and Take theirs back up your library first.")
-    else:
-        lines.append('Your library is backed up first.')
-    box.setInformativeText('\n\n'.join(lines))
-    buttons = {}
-    if editing:
-        buttons[box.addButton('Combine', QMessageBox.AcceptRole)] = COMBINE
-        buttons[box.addButton('Take theirs', QMessageBox.DestructiveRole)] = THEIRS
-        buttons[box.addButton('Keep mine', QMessageBox.DestructiveRole)] = KEEP_MINE
-    else:
-        buttons[box.addButton('Get the new version', QMessageBox.AcceptRole)] = THEIRS
+    box.setInformativeText('\n\n'.join([
+        f'Your changes here: {mine}.' if mine else 'You have changes here.',
+        'Merge keeps both, and asks where you both changed the same item. '
+        'Replace mine takes theirs and drops your changes. Your library is backed up first.',
+    ]))
+    merge = box.addButton('Merge', QMessageBox.AcceptRole)
+    theirs = box.addButton('Replace mine', QMessageBox.DestructiveRole)
     later = box.addButton('Not now', QMessageBox.RejectRole)
     box.setDefaultButton(later)
     box.setEscapeButton(later)
     box.exec()
-    return buttons.get(box.clickedButton())
+    return {merge: MERGE, theirs: THEIRS}.get(box.clickedButton())
 
 
-def added_text(report):
-    '''"Recipes (2), Ingredients (1)" added from mine, or ''.'''
-    return ', '.join(f'{label} ({len(report.added[key])})'
-                     for key, label in backup.MergeReport.KINDS if report.added[key])
+def _label(kind, name, plan):
+    text = f'{_KIND[kind]}: {name}'
+    if (kind, name) in plan.deleted_there:
+        text += ' (deleted in theirs)'
+    return text
 
 
-def not_kept(report, changes):
-    '''{kind: names} edited, archived or restored here but also in
-    theirs, so theirs was kept and the change is only in the backup.'''
-    if not changes:
-        return {}
-    lost = {}
-    for kind, edited in (('recipes', changes.recipes), ('ingredients', changes.ingredients)):
-        mine = set(edited) | set(changes.archived.get(kind) or []) | set(changes.restored.get(kind) or [])
-        names = sorted(mine & set(report.kept.get(kind) or []), key=str.casefold)
-        if names:
-            lost[kind] = names
-    return lost
+class ConflictDialog(QDialog):
+    '''Items changed both here and in the newer version: checked keeps
+    mine, unchecked keeps theirs.'''
+
+    def __init__(self, plan, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle('Merge')
+        self.resize(460, 360)
+        who = _who(plan.pointer)
+        n = len(plan.conflicts)
+        intro = QLabel(f"{n} item{'s' if n != 1 else ''} changed both here and in {who}'s version. "
+                       'Check the ones to keep yours; the rest keep theirs.')
+        intro.setWordWrap(True)
+        layout = QVBoxLayout(self)
+        layout.addWidget(intro)
+        if not plan.base_known:
+            note = QLabel("The version you started from is gone, so everything you changed is listed.")
+            note.setWordWrap(True)
+            layout.addWidget(note)
+        self.list = QListWidget()
+        for kind, name in plan.conflicts:
+            item = QListWidgetItem(_label(kind, name, plan))
+            item.setData(Qt.UserRole, (kind, name))
+            item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
+            item.setCheckState(Qt.Unchecked)
+            self.list.addItem(item)
+        layout.addWidget(self.list)
+        buttons = QDialogButtonBox()
+        buttons.addButton('Merge', QDialogButtonBox.AcceptRole)
+        buttons.addButton(QDialogButtonBox.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def mine(self):
+        return [self.list.item(i).data(Qt.UserRole) for i in range(self.list.count())
+                if self.list.item(i).checkState() == Qt.Checked]
 
 
-def combine_details(report, saved, lost=None):
+def pick_conflicts(parent, plan):
+    '''[(kind, name)] to keep mine, or None to cancel. No conflicts: [].'''
+    if not plan.conflicts:
+        return []
+    dialog = ConflictDialog(plan, parent)
+    if dialog.exec() != QDialog.Accepted:
+        return None
+    return dialog.mine()
+
+
+def _names(pairs, kind):
+    return sorted((n for k, n in pairs if k == kind), key=str.casefold)
+
+
+def merge_details(plan, report, use_mine, saved):
+    '''Show Details: what came from where.'''
+    theirs_kept = [c for c in plan.conflicts if c not in set(use_mine)]
+    groups = [('Added from yours', {k: report.added.get(k) or [] for k in backup.ITEM_KINDS}),
+              ('Yours kept', {k: report.replaced.get(k) or [] for k in backup.ITEM_KINDS}),
+              ('Theirs kept', {k: _names(theirs_kept, k) for k in backup.ITEM_KINDS}),
+              ('Deleted in theirs', {k: report.skipped.get(k) or [] for k in backup.ITEM_KINDS}),
+              ('Deleted here, still in theirs', {k: _names(plan.deleted_here, k) for k in backup.ITEM_KINDS})]
     lines = []
-    for key, label in backup.MergeReport.KINDS:
-        if report.added[key]:
-            lines.append(f'{label} added from yours ({len(report.added[key])}):')
-            lines.extend(f'    {n}' for n in report.added[key])
-    for kind, names in (lost or {}).items():
-        lines.append(f'Your changes not kept, {kind} ({len(names)}):')
-        lines.extend(f'    {n}' for n in names)
-    lines += ['', f'Your library before combining: {saved}']
+    for title, by_kind in groups:
+        for kind in backup.ITEM_KINDS:
+            names = by_kind[kind]
+            if names:
+                lines.append(f'{title}, {kind} ({len(names)}):')
+                lines.extend(f'    {n}' for n in names)
+    other = [f'{label} ({len(report.added[key])})' for key, label in backup.MergeReport.KINDS
+             if key not in backup.ITEM_KINDS and report.added[key]]
+    if other:
+        lines.append(f'Also added from yours: {", ".join(other)}')
+    lines += ['', f'Your library before merging: {saved}']
     return '\n'.join(lines)
 
 
-def confirm_combined(parent, library, report, saved, changes=None):
-    '''After a Combine: publish it now? True for Publish. `changes` is
-    what was changed here before combining.'''
-    added = added_text(report)
-    lost = not_kept(report, changes)
-    box = QMessageBox(QMessageBox.Question, 'Publish Shared Library',
-                      f'Combined. Publish to {library}?', parent=parent)
-    text = f'Added from yours: {added}.' if added else 'Nothing of yours was missing from theirs.'
-    if lost:
-        n = sum(len(v) for v in lost.values())
-        text += (f"\n\nYour changes to {n} item{'s' if n != 1 else ''} they also have weren't kept "
-                 '(see Show Details); they are in your backup.')
-    else:
-        text += '\n\nWhere both had the same name, the published one was kept.'
+def merge_summary(plan, report, use_mine):
+    '''One or two short lines on what came from mine.'''
+    from_mine = sum(len(report.added.get(k) or []) + len(report.replaced.get(k) or [])
+                    for k in backup.ITEM_KINDS)
+    theirs_kept = len([c for c in plan.conflicts if c not in set(use_mine)])
+    lines = [f"Your changes kept: {from_mine} item{'s' if from_mine != 1 else ''}."
+             if from_mine else 'Nothing of yours needed adding.']
+    if theirs_kept:
+        lines.append(f"Theirs kept where you both changed {theirs_kept} item{'s' if theirs_kept != 1 else ''}; "
+                     'yours are in the backup.')
+    return '\n\n'.join(lines)
+
+
+def merged(parent, library, plan, report, use_mine, saved, editing):
+    '''After a merge. The editor is asked to publish it: True for
+    Publish. Viewers are told their changes stay on this computer.'''
+    box = QMessageBox(QMessageBox.Question if editing else QMessageBox.Information, 'Shared Library',
+                      f'Merged. Publish to {library}?' if editing else 'Merged.', parent=parent)
+    text = merge_summary(plan, report, use_mine)
+    if not editing:
+        text += '\n\nYour changes stay on this computer.'
     box.setInformativeText(text)
-    box.setDetailedText(combine_details(report, saved, lost))
+    box.setDetailedText(merge_details(plan, report, use_mine, saved))
+    if not editing:
+        box.addButton(QMessageBox.Ok)
+        box.exec()
+        return False
     publish = box.addButton('Publish', QMessageBox.AcceptRole)
     later = box.addButton('Not now', QMessageBox.RejectRole)
     box.setDefaultButton(later)

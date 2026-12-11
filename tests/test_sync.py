@@ -258,7 +258,7 @@ def test_viewer_without_write_access_cant_start_editing(world):
     assert not world.b.state.editing
 
 
-def test_publish_refuses_when_behind_and_force_keeps_mine(world):
+def test_publish_refuses_when_behind(world):
     _published(world)
     world.b.pull()
     world.clock.advance(hours=1)                 # Adrian's claim goes stale
@@ -272,10 +272,7 @@ def test_publish_refuses_when_behind_and_force_keeps_mine(world):
     assert not world.a.state.editing
     world.a.start_editing(takeover=True)
     with pytest.raises(sync.Behind):
-        world.a.publish()
-    pointer = world.a.publish(force=True)        # Keep mine
-    assert pointer['upn'] == 'adrian@example.com'
-    assert len(world.remote.list(sync.VERSIONS)) == 3   # Bea's version is still there
+        world.a.publish()                        # merge Bea's first
 
 
 def test_conflicting_pointer_write_is_refused(world, monkeypatch):
@@ -295,22 +292,133 @@ def test_conflicting_pointer_write_is_refused(world, monkeypatch):
     assert world.a.check().state == sync.DIVERGED
 
 
-def test_combine_keeps_both(world):
-    _published(world)
+def edit_recipe(member, name, qty):
+    _sql(member.db_path, 'UPDATE Recipes SET OutputQty = ?, updated_at = ? WHERE Name = ?;',
+         (qty, member._now().strftime('%Y-%m-%d %H:%M:%S'), name))
+
+
+def qty(member, name):
+    rows = _sql(member.db_path, 'SELECT OutputQty FROM Recipes WHERE Name = ?;', (name,))
+    return rows[0][0] if rows else None
+
+
+def _both_changed(world):
+    """Adrian publishes Cobb, Soup and Salad; Bea pulls. Then Adrian
+    changes Cobb and Soup and publishes, while Bea changes Cobb
+    differently, Soup the same way and Salad, and adds her own."""
+    for name in ('Cobb', 'Soup', 'Salad'):
+        add_recipe(world.a, name)
+    world.a.start_editing()
+    world.a.publish()
     world.b.pull()
+    world.clock.advance(minutes=1)
+    edit_recipe(world.a, 'Cobb', 2)
+    edit_recipe(world.a, 'Soup', 3)
+    add_recipe(world.a, 'Adrian special')
+    world.a.publish()
+    edit_recipe(world.b, 'Cobb', 5)
+    edit_recipe(world.b, 'Soup', 3)
+    edit_recipe(world.b, 'Salad', 4)
     add_recipe(world.b, 'Bea special')
+
+
+def test_merge_plan_finds_only_real_conflicts(world):
+    _both_changed(world)
+    assert world.b.check().state == sync.DIVERGED
+    before = sync.content_sha(world.b.db_path)
+    plan = world.b.plan_merge()
+    assert sync.content_sha(world.b.db_path) == before          # planning changes nothing
+    assert plan.base_known
+    assert plan.conflicts == [('recipes', 'Cobb')]
+    assert plan.mine['recipes'] == ['Salad']
+
+
+@pytest.mark.parametrize('use_mine, cobb', [((), 2), ([('recipes', 'Cobb')], 5)])
+def test_merge_keeps_both_sides(world, use_mine, cobb):
+    _both_changed(world)
+    world.clock.advance(minutes=1)
+    report, saved = world.b.merge(world.b.plan_merge(), use_mine)
+    assert os.path.isfile(saved)
+    assert qty(world.b, 'Cobb') == cobb
+    assert (qty(world.b, 'Salad'), qty(world.b, 'Soup')) == (4, 3)
+    assert {'Adrian special', 'Bea special'} <= recipe_names(world.b.db_path)
+    assert world.b.check().state == sync.DIRTY              # merged, not yet published
+    changes = world.b.changes()
+    expected = {'Bea special', 'Salad'} | ({'Cobb'} if use_mine else set())
+    assert set(changes.recipes) == expected
+
+
+def test_merge_keeps_ids_of_what_it_replaces(world):
+    _both_changed(world)
+    salad_id = _sql(world.b.db_path, "SELECT Id FROM Recipes WHERE Name = 'Salad';")[0][0]
+    world.b.merge(world.b.plan_merge())
+    assert _sql(world.b.db_path, "SELECT Id FROM Recipes WHERE Name = 'Salad';")[0][0] == salad_id
+
+
+def test_merge_follows_their_deletions(world):
+    for name in ('Cobb', 'Soup', 'Salad'):
+        add_recipe(world.a, name)
+    world.a.start_editing()
+    world.a.publish()
+    world.b.pull()
+    world.clock.advance(minutes=1)
+    _sql(world.a.db_path, "DELETE FROM Recipes WHERE Name IN ('Soup', 'Salad');")
+    world.a.publish()
+    edit_recipe(world.b, 'Salad', 4)                         # changed here, deleted there
+    add_recipe(world.b, 'Bea special')
+    plan = world.b.plan_merge()
+    assert plan.gone['recipes'] == ['Soup']
+    assert plan.conflicts == [('recipes', 'Salad')] and ('recipes', 'Salad') in plan.deleted_there
+    world.b.merge(plan)
+    assert recipe_names(world.b.db_path) >= {'Cobb', 'Bea special'}
+    assert not recipe_names(world.b.db_path) & {'Soup', 'Salad'}
+
+
+def test_merge_keeps_mine_when_they_deleted_it_if_asked(world):
+    for name in ('Cobb', 'Salad'):
+        add_recipe(world.a, name)
+    world.a.start_editing()
+    world.a.publish()
+    world.b.pull()
+    world.clock.advance(minutes=1)
+    _sql(world.a.db_path, "DELETE FROM Recipes WHERE Name = 'Salad';")
+    world.a.publish()
+    edit_recipe(world.b, 'Salad', 4)
+    world.b.merge(world.b.plan_merge(), [('recipes', 'Salad')])
+    assert qty(world.b, 'Salad') == 4
+
+
+def test_merge_without_the_base_asks_about_everything_changed_here(world):
+    _both_changed(world)
+    base = world.b.state.base_version
+    os.remove(world.tmp / 'share' / sync.VERSIONS / f'{base}{backup.EXTENSION}')   # pruned
+    plan = world.b.plan_merge()
+    assert not plan.base_known
+    assert sorted(plan.conflicts) == [('recipes', 'Cobb'), ('recipes', 'Salad')]
+    world.b.merge(plan, [('recipes', 'Salad')])
+    assert (qty(world.b, 'Cobb'), qty(world.b, 'Salad')) == (2, 4)
+
+
+def test_merge_takes_my_ingredient_and_keeps_its_links(world):
+    _sql(world.a.db_path, "INSERT INTO Ingredients (Name, Unit, Calories) VALUES ('Kale', 'oz', 10);")
+    add_recipe(world.a, 'Cobb')
+    _sql(world.a.db_path, 'INSERT INTO Connections (ParentRecipe, ChildIngredient, Quantity) '
+         "SELECT r.Id, i.Id, 2 FROM Recipes r, Ingredients i WHERE r.Name = 'Cobb' AND i.Name = 'Kale';")
+    world.a.start_editing()
+    world.a.publish()
+    world.b.pull()
     world.clock.advance(minutes=1)
     add_recipe(world.a, 'Adrian special')
     world.a.publish()
-
-    world.b.start_editing(takeover=True)
-    report, mine = world.b.combine()
-    assert os.path.isfile(mine)
-    assert {'Cobb', 'Bea special', 'Adrian special'} <= recipe_names(world.b.db_path)
-    assert 'Bea special' in report.added['recipes']
-    assert world.b.check().state == sync.DIRTY
-    world.b.publish()
-    assert world.a.check().state == sync.BEHIND
+    _sql(world.b.db_path, "UPDATE Ingredients SET Calories = 25 WHERE Name = 'Kale';")
+    plan = world.b.plan_merge()
+    assert plan.mine['ingredients'] == ['Kale'] and not plan.conflicts
+    report, _ = world.b.merge(plan)
+    assert report.replaced['ingredients'] == ['Kale']
+    assert _sql(world.b.db_path, "SELECT Calories FROM Ingredients WHERE Name = 'Kale';") == [(25,)]
+    assert _sql(world.b.db_path, 'SELECT COUNT(*) FROM Connections c JOIN Ingredients i '
+                "ON i.Id = c.ChildIngredient WHERE i.Name = 'Kale';") == [(1,)]
+    assert 'Adrian special' in recipe_names(world.b.db_path)
 
 
 # --- editing claims ---------------------------------------------------------
@@ -446,13 +554,14 @@ def test_claim_released_elsewhere_ends_editing(world):
     assert not world.a.state.editing
 
 
-def test_combine_failure_says_where_mine_went(world, monkeypatch):
+def test_merge_failure_says_where_mine_went(world, monkeypatch):
     _published(world)
-    add_recipe(world.a, 'Mine only')
     world.clock.advance(minutes=1)
+    add_recipe(world.a, 'Mine only')
+    plan = world.a.plan_merge()
     monkeypatch.setattr(backup, 'restore_merge', lambda *a, **k: (_ for _ in ()).throw(RuntimeError('boom')))
-    with pytest.raises(sync.CombineFailed) as failed:
-        world.a.combine()
+    with pytest.raises(sync.MergeFailed) as failed:
+        world.a.merge(plan)
     assert os.path.isfile(failed.value.saved)
 
 
@@ -493,15 +602,25 @@ def test_pull_is_recorded_even_when_photos_fail(world, monkeypatch):
     assert world.b.pull()['photos'] == 1                 # the missed photo comes next time
 
 
-def test_keep_mine_replaces_only_the_version_agreed_to(world):
-    first = _published(world)
-    world.b.pull()
-    world.b.start_editing(takeover=True)
-    world.clock.advance(minutes=5)
-    add_recipe(world.b, 'Greek')
-    second = world.b.publish()
-    world.a.start_editing(takeover=True)
-    add_recipe(world.a, 'Mine')
-    with pytest.raises(sync.Behind):
-        world.a.publish(force=True, replacing=first['version'])     # it moved on to Bea's
-    assert world.a.publish(force=True, replacing=second['version'])['published_by'] == 'Adrian'
+def test_photos_can_follow_the_pull_with_progress(world):
+    for n in range(3):
+        _png(os.path.join(world.a.images_dir, f'p{n}.png'))
+    _published(world)
+    result = world.b.pull(photos=False)
+    assert (result['photos'], result['photos_done']) == (0, False)
+    assert os.listdir(world.b.images_dir) == []
+    seen = []
+    assert world.b.download_photos(lambda done, total, text: seen.append((done, total, text))) == 3
+    assert seen == [(0, 3, 'Downloading photos'), (1, 3, 'Downloading photos'), (2, 3, 'Downloading photos')]
+    assert world.b.download_photos() == 0
+
+
+def test_publish_reports_photo_uploads(world):
+    for n in range(2):
+        _png(os.path.join(world.a.images_dir, f'p{n}.png'))
+    add_recipe(world.a, 'Cobb')
+    world.a.start_editing()
+    seen = []
+    world.a.publish(lambda done, total, text: seen.append((done, total, text)))
+    assert (0, 2, 'Uploading photos') in seen and (1, 2, 'Uploading photos') in seen
+    assert seen[-1] == (0, 0, 'Uploading')

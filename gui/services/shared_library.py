@@ -6,7 +6,13 @@ back as `done(result, error)` on the UI thread, with the exception
 itself so callers can tell Behind from EditorTaken from Offline.
 
 `statusChanged` carries the latest sync.Status (None when not
-connected); `busyChanged` is true while a call is in flight.
+connected); `busyChanged` is true while a call is in flight;
+`progress(done, total, text)` reports long calls (total 0: no count).
+
+Pulls and merges replace the library without its photos; missing
+photos then come in their own background call (fetch_photos), so the
+window isn't held while a large photo library downloads. Offline, they
+wait for a later check; `photosArrived(n)` says when some came.
 
 In the background (start_background), it checks every 5 minutes and,
 while editing, keeps the editing claim fresh; `editingLost` says when
@@ -72,7 +78,7 @@ def startup_pull(data_dir=None, budget=STARTUP_BUDGET, remote_factory=None, auth
     if worker.is_alive() or status is None or status.state != sync.BEHIND:
         return None
     try:
-        return lib.pull(clean_only=True)['version']
+        return lib.pull(clean_only=True, photos=False)['version']
     except Exception:
         return None
 
@@ -88,6 +94,8 @@ class SharedLibraryService(QObject):
     statusChanged = Signal(object)    # sync.Status | None
     busyChanged = Signal(bool)
     editingLost = Signal(object)      # editor.json's record when someone else took over
+    progress = Signal(int, int, str)  # done, total (0: unknown), what; from the worker thread
+    photosArrived = Signal(int)
 
     def __init__(self, parent=None, data_dir=None, remote_factory=None, auth_factory=None):
         super().__init__(parent)
@@ -102,6 +110,7 @@ class SharedLibraryService(QObject):
         self.auth = None
         self.lib = None
         self._timer = None
+        self.photos_pending = True     # once a session, and after each pull: fetch what's missing
         self._build()
 
     # --- setup -----------------------------------------------------------
@@ -171,6 +180,30 @@ class SharedLibraryService(QObject):
         run_async(lambda: _capture(fn), finish)
         return True
 
+    def _progress(self, done, total, text):
+        self.progress.emit(done, total, text)    # queued to the UI thread's receivers
+
+    def _after_check(self, status):
+        '''Photos still to fetch, and online: fetch them now.'''
+        if self.photos_pending and status is not None and status.state not in (
+                sync.OFFLINE, sync.SIGNED_OUT, sync.NO_ACCESS, sync.EMPTY):
+            QTimer.singleShot(0, self.fetch_photos)
+
+    def fetch_photos(self, done=None):
+        '''Download published photos missing here, in the background.'''
+        if not self.connected or self.busy:
+            return False
+
+        def fetched(n, error):
+            if error is None:
+                self.photos_pending = False
+                if n:
+                    self.photosArrived.emit(n)
+            if done:
+                done(n, error)
+
+        return self._run(lambda: self.lib.download_photos(self._progress), fetched, refresh=False)
+
     def _set_busy(self, busy):
         self.busy = busy
         self.busyChanged.emit(busy)
@@ -209,6 +242,7 @@ class SharedLibraryService(QObject):
             self.statusChanged.emit(status)
             if lost is not None:
                 self.editingLost.emit(lost)
+            self._after_check(status)
 
         return self._run(round_, done, refresh=False)
 
@@ -224,6 +258,8 @@ class SharedLibraryService(QObject):
                 self.statusChanged.emit(status)
             if done:
                 done(status, error)
+            if error is None:
+                self._after_check(status)
 
         return self._run(self.lib.check, checked, refresh=False)
 
@@ -287,15 +323,29 @@ class SharedLibraryService(QObject):
         '''done((status, changes), error): what a publish would send.'''
         return self._run(lambda: (self.lib.check(), self.lib.changes()), done, refresh=False)
 
-    def publish(self, done, force=False, replacing=None):
-        return self._run(lambda: self.lib.publish(force=force, replacing=replacing), done)
+    def publish(self, done):
+        return self._run(lambda: self.lib.publish(self._progress), done)
+
+    def _replacing(self, fn):
+        '''A call that replaces the library: its photos follow after.'''
+        def run():
+            result = fn()
+            self.photos_pending = True
+            return result
+        return run
 
     def pull(self, done, clean_only=False):
-        return self._run(lambda: self.lib.pull(clean_only=clean_only), done)
+        return self._run(self._replacing(
+            lambda: self.lib.pull(self._progress, clean_only=clean_only, photos=False)), done)
 
-    def combine(self, done):
+    def plan_merge(self, done):
+        '''done(MergePlan, error): what a merge would do.'''
+        return self._run(lambda: self.lib.plan_merge(self._progress), done, refresh=False)
+
+    def merge(self, plan, use_mine, done):
         '''done((MergeReport, my snapshot), error).'''
-        return self._run(self.lib.combine, done)
+        return self._run(self._replacing(
+            lambda: self.lib.merge(plan, use_mine, self._progress, photos=False)), done)
 
     def start_editing(self, done, takeover=False):
         return self._run(lambda: self.lib.start_editing(takeover=takeover), done)

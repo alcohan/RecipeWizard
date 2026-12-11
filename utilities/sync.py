@@ -21,8 +21,16 @@ Status, from two facts:
     dirty, up to date   DIRTY           dirty, behind   DIVERGED (ask)
 
 Publishing needs editing (this machine holds editor.json) and write
-access; it never overwrites a newer version unless forced (Keep mine),
-and the pointer write is conditional, so two publishers can't both win.
+access; it never overwrites a newer version (merge it first), and the
+pointer write is conditional, so two publishers can't both win.
+
+Merging local changes with a newer version compares both with the
+version they started from (the base, downloaded again from versions/):
+an ingredient or recipe changed on one side only takes that side's;
+changed on both, the user picks (conflicts). Items match by name, so a
+rename is a delete plus an add; deletions here aren't merged (theirs
+stays). Without the base (pruned), every item changed here that differs
+from theirs is a conflict.
 
 Known limits: a print logo replaced under the same filename isn't
 re-uploaded; a migration that changes rows (after an app update) counts
@@ -32,8 +40,12 @@ as a local change once.
     lib.check()            -> Status
     lib.changes()          -> Changes
     lib.pull()             -> {'version', 'safety', 'photos'}
-    lib.publish(force=False) -> the new current.json
-    lib.combine()          -> (MergeReport, path of my snapshot)
+    lib.download_photos()  -> how many published photos were missing here
+
+Long calls take `progress(done, total, text)` (total 0: no count).
+    lib.publish()          -> the new current.json
+    lib.plan_merge()       -> MergePlan (nothing changes yet)
+    lib.merge(plan, use_mine) -> (MergeReport, path of my snapshot)
     lib.start_editing(takeover=False) / stop_editing() / heartbeat()
     lib.prune()            -> [deleted version files]
 '''
@@ -124,14 +136,14 @@ class ChangedHere(SyncError):
         super().__init__('This library changed while refreshing, so it was left as it is.')
 
 
-class CombineFailed(SyncError):
+class MergeFailed(SyncError):
     '''The published version was pulled but adding mine back failed;
     `saved` is my library as it was.'''
 
     def __init__(self, saved, cause):
         self.saved = saved
         super().__init__(f"Couldn't add your changes back ({cause}). "
-                         f'Your library before combining is saved as {os.path.basename(saved)}.')
+                         f'Your library before merging is saved as {os.path.basename(saved)}.')
 
 
 class EditorTaken(SyncError):
@@ -155,6 +167,71 @@ class Status:
     @property
     def behind(self):
         return self.state in (BEHIND, DIVERGED)
+
+
+@dataclass
+class MergePlan:
+    '''What merging the published version into this library will do,
+    worked out before anything changes. Names are as shown; kinds are
+    'ingredients' / 'recipes'.'''
+    pointer: dict
+    etag: str = None
+    base_known: bool = True
+    conflicts: list = field(default_factory=list)    # [(kind, name)] changed here and there
+    deleted_there: set = field(default_factory=set)  # {(kind, name)} of conflicts they deleted
+    mine: dict = field(default_factory=dict)         # {kind: [names]} changed only here: mine wins
+    gone: dict = field(default_factory=dict)         # {kind: [names]} they deleted, unchanged here
+    deleted_here: list = field(default_factory=list) # [(kind, name)] deleted here, still there: stays
+
+
+def plan_merge(base, mine, theirs, changed_here=None):
+    '''A MergePlan's choices from item_fingerprints() of the three
+    libraries; `base` None when it's unknown, and then `changed_here`
+    (Changes) says what changed here.'''
+    plan = MergePlan(pointer=None, base_known=base is not None)
+    here_all = changed_here is None or changed_here.everything or changed_here.other
+    for kind in backup.ITEM_KINDS:
+        b, m, t = (base or {}).get(kind, {}), mine.get(kind, {}), theirs.get(kind, {})
+        plan.mine[kind], plan.gone[kind] = [], []
+        if base is None and not here_all:
+            named = list(getattr(changed_here, kind)) + list(changed_here.archived.get(kind) or []) \
+                + list(changed_here.restored.get(kind) or [])
+            here = {backup._norm(n) for n in named}
+        for key in sorted(set(b) | set(m) | set(t)):
+            bv, mv, tv = b.get(key), m.get(key), t.get(key)
+            digest = {'b': bv and bv[1], 'm': mv and mv[1], 't': tv and tv[1]}
+            name = (mv or tv or bv)[0]
+            if mv is None:
+                if bv is not None and tv is not None:
+                    plan.deleted_here.append((kind, name))
+                continue
+            if base is not None:
+                mine_changed = digest['m'] != digest['b']
+                theirs_changed = digest['t'] != digest['b']
+            else:
+                mine_changed = (here_all or key in here) and digest['m'] != digest['t']
+                theirs_changed = True
+            if not mine_changed:
+                if tv is None and bv is not None:
+                    plan.gone[kind].append(name)
+                continue
+            if tv is None:
+                if bv is not None:             # changed here, deleted there
+                    plan.conflicts.append((kind, name))
+                    plan.deleted_there.add((kind, name))
+                continue                        # new here: added
+            if digest['m'] == digest['t']:
+                continue
+            if theirs_changed:
+                plan.conflicts.append((kind, name))
+            else:
+                plan.mine[kind].append(name)
+    return plan
+
+
+def _report(progress, done, total, text):
+    if progress:
+        progress(done, total, text)
 
 
 def _count(items, word):
@@ -458,56 +535,76 @@ class SharedLibrary:
                 and set(theirs.get('migrations') or []) <= set(here['migrations'])):
             raise NewerApp(version)
 
-    def pull(self, progress=None, safety=True, clean_only=False):
+    def pull(self, progress=None, safety=True, clean_only=False, photos=True):
         '''Replace this library with the published version. When there
         are local changes (and `safety`), they go to a safety backup
         first; with `clean_only` they stop the pull (ChangedHere)
-        instead. Photos missing here are downloaded.'''
+        instead. Photos missing here are downloaded unless `photos` is
+        off (then download_photos() later).'''
         pointer, etag = self.published()
         if pointer is None:
             raise NothingPublished()
         if not _valid_pointer(pointer):
             raise Damaged()
         self._check_app(pointer)
-        saved = None
-        with tempfile.TemporaryDirectory(prefix='rwpull-') as tmp:
-            local = os.path.join(tmp, 'version' + backup.EXTENSION)
-            self.remote.download(pointer['file'], local)
-            if file_sha(local) != pointer.get('sha256'):
-                raise Damaged()
+        saved = []
+
+        def before():
             if clean_only and self.is_dirty():
                 raise ChangedHere()
             if safety and self.is_dirty():
-                saved = self._safety_backup('RecipeWizard_before-pull')
+                saved.append(self._safety_backup('RecipeWizard_before-pull'))
+
+        got, photos_done = self._install(pointer, etag, progress, before, photos=photos)
+        return {'version': pointer, 'safety': saved[0] if saved else None, 'photos': got,
+                'photos_done': photos_done}
+
+    def _download_version(self, pointer, folder):
+        local = os.path.join(folder, 'version' + backup.EXTENSION)
+        self.remote.download(pointer['file'], local)
+        if file_sha(local) != pointer.get('sha256'):
+            raise Damaged()
+        return local
+
+    def _install(self, pointer, etag, progress=None, before=None, at=None, photos=True):
+        '''Replace this library with the version `pointer` names; then
+        (photos, photos_done). `before()` runs once it's downloaded.'''
+        _report(progress, 0, 0, 'Downloading')
+        with tempfile.TemporaryDirectory(prefix='rwpull-') as tmp:
+            local = self._download_version(pointer, tmp)
+            if before:
+                before()
             backup.restore_overwrite(local, db_path=self.db_path, images_dir=self.images_dir,
                                      recipe_images_dir=self.recipe_images_dir,
                                      branding_dir=self.branding_dir, progress=progress, safety=False)
         # The library is theirs now: record that before anything else can
         # fail. Photos are best-effort; missing ones come with the next pull.
-        self._set_base(pointer['version'], etag)
+        self._set_base(pointer['version'], etag, at=at)
+        if not photos:
+            return 0, False
         try:
-            photos, photos_done = self._download_photos(), True
+            return self.download_photos(progress), True
         except RemoteError:
-            photos, photos_done = 0, False
-        return {'version': pointer, 'safety': saved, 'photos': photos, 'photos_done': photos_done}
+            return 0, False
 
     # --- photos ------------------------------------------------------------
 
     def _photo_folders(self):
         return (('ingredients', self.images_dir), ('recipes', self.recipe_images_dir))
 
-    def _upload_photos(self):
-        sent = 0
+    def _upload_photos(self, progress=None):
+        todo = []
         for kind, folder in self._photo_folders():
             there = set(self.remote.list(f'{PHOTOS}/{kind}'))
-            for name in backup.image_files(folder):
-                if name not in there:
-                    try:
-                        self.remote.upload(f'{PHOTOS}/{kind}/{name}', os.path.join(folder, name),
-                                           create_only=True)
-                        sent += 1
-                    except PreconditionFailed:
-                        pass     # someone else just sent it
+            todo += [(kind, folder, name) for name in backup.image_files(folder) if name not in there]
+        sent = 0
+        for i, (kind, folder, name) in enumerate(todo):
+            _report(progress, i, len(todo), 'Uploading photos')
+            try:
+                self.remote.upload(f'{PHOTOS}/{kind}/{name}', os.path.join(folder, name), create_only=True)
+                sent += 1
+            except PreconditionFailed:
+                pass     # someone else just sent it
         logo = backup.logo_file(self.branding_dir)
         there = set(self.remote.list(f'{PHOTOS}/branding'))
         if logo and logo not in there:
@@ -523,23 +620,30 @@ class SharedLibrary:
         self.remote.download(remote_path, target + '.part')
         os.replace(target + '.part', target)
 
-    def _download_photos(self):
-        got = 0
+    def _missing_photos(self):
+        '''[(remote path, folder, name)] of published photos not here.'''
+        todo = []
         for kind, folder in self._photo_folders():
             here = set(backup.image_files(folder))
             for name in self.remote.list(f'{PHOTOS}/{kind}'):
                 ext = os.path.splitext(name)[1].lower()
                 if _safe_name(name) and ext in setup.IMAGE_EXTENSIONS and name not in here:
-                    self._fetch(f'{PHOTOS}/{kind}/{name}', folder, name)
-                    got += 1
+                    todo.append((f'{PHOTOS}/{kind}/{name}', folder, name))
         if backup.logo_file(self.branding_dir) is None:
             logos = [n for n in self.remote.list(f'{PHOTOS}/branding')
                      if os.path.splitext(n)[0] == backup.LOGO_STEM
                      and os.path.splitext(n)[1].lower() in backup.LOGO_EXTENSIONS]
             if logos:
-                self._fetch(f'{PHOTOS}/branding/{logos[0]}', self.branding_dir, logos[0])
-                got += 1
-        return got
+                todo.append((f'{PHOTOS}/branding/{logos[0]}', self.branding_dir, logos[0]))
+        return todo
+
+    def download_photos(self, progress=None):
+        '''Fetch published photos missing here; how many came.'''
+        todo = self._missing_photos()
+        for i, (path, folder, name) in enumerate(todo):
+            _report(progress, i, len(todo), 'Downloading photos')
+            self._fetch(path, folder, name)
+        return len(todo)
 
     # --- publish -----------------------------------------------------------
 
@@ -553,15 +657,13 @@ class SharedLibrary:
             self._save()
             raise EditorTaken(lost)
 
-    def publish(self, progress=None, force=False, replacing=None):
+    def publish(self, progress=None):
         '''Publish this library as a new version. Refuses when a newer
-        version is published (Behind) unless `force` (Keep mine); with
-        `replacing`, only over that version: Behind if it moved on.'''
+        version is published (Behind): merge it first.'''
         self._require_editor()
         pointer, etag = self.published()
         if pointer is not None and pointer.get('version') != self.state.base_version:
-            if not force or (replacing is not None and pointer.get('version') != replacing):
-                raise Behind(pointer)
+            raise Behind(pointer)
         changes = self.changes()
         now = self._now()
         stem = f'{now.strftime(_STAMP)}_{_slug(self.user["upn"])}'
@@ -571,7 +673,8 @@ class SharedLibrary:
             manifest = backup.create_backup(snap, include_images=False, db_path=self.db_path,
                                             progress=progress)
             sha = file_sha(snap)
-            self._upload_photos()
+            self._upload_photos(progress)
+            _report(progress, 0, 0, 'Uploading')
             version = stem
             for n in range(2, 10):
                 try:
@@ -611,21 +714,73 @@ class SharedLibrary:
             pass
         return new
 
-    def combine(self, progress=None):
-        '''Keep both: take the published version, then add what's only
-        here (restore_merge, so on a name clash theirs stays). The
-        result is unpublished; publish it next. Returns (MergeReport,
-        snapshot of my library before).'''
-        self._require_editor()
-        mine = self._safety_backup('RecipeWizard_before-combine')
-        self.pull(progress, safety=False)
+    def plan_merge(self, progress=None):
+        '''What merging the published version into this library would
+        do (MergePlan). Changes nothing.'''
+        pointer, etag = self.published()
+        if pointer is None:
+            raise NothingPublished()
+        if not _valid_pointer(pointer):
+            raise Damaged()
+        self._check_app(pointer)
+        base = None
+        _report(progress, 0, 0, 'Checking for conflicts')
+        with tempfile.TemporaryDirectory(prefix='rwplan-') as tmp:
+            theirs = backup.backup_fingerprints(self._download_version(pointer, tmp))
+            if self.state.base_version:
+                local = os.path.join(tmp, 'base' + backup.EXTENSION)
+                try:
+                    self.remote.download(f'{VERSIONS}/{self.state.base_version}{backup.EXTENSION}', local)
+                    base = backup.backup_fingerprints(local)
+                except NotFound:
+                    base = None              # pruned: compare with theirs only
+        mine = backup.item_fingerprints(self.db_path)
+        plan = plan_merge(base, mine, theirs, None if base is not None else self.changes())
+        plan.pointer, plan.etag = pointer, etag
+        return plan
+
+    def merge(self, plan, use_mine=(), progress=None, photos=True):
+        '''Take the planned version, then add back what's only here and
+        what changed only here; for conflicts, mine where (kind, name)
+        is in `use_mine`, else theirs. The result is unpublished. Returns
+        (MergeReport, snapshot of my library before).'''
+        norm = backup._norm
+        use = {(kind, norm(name)) for kind, name in use_mine}
+        prefer = {k: {norm(n) for n in plan.mine.get(k, ())} for k in backup.ITEM_KINDS}
+        skip = {k: {norm(n) for n in plan.gone.get(k, ())} for k in backup.ITEM_KINDS}
+        for kind, name in plan.conflicts:
+            key = norm(name)
+            if (kind, name) in plan.deleted_there:
+                if (kind, key) not in use:
+                    skip[kind].add(key)
+            elif (kind, key) in use:
+                prefer[kind].add(key)
+        mine = self._safety_backup('RecipeWizard_before-merge')
+        now = self._now()
+        # The base is a second older than what's merged in, so the
+        # publish summary names what came from mine.
+        self._install(plan.pointer, plan.etag, progress, at=now - datetime.timedelta(seconds=1), photos=photos)
         try:
             report = backup.restore_merge(mine, db_path=self.db_path, images_dir=self.images_dir,
                                           recipe_images_dir=self.recipe_images_dir,
-                                          branding_dir=self.branding_dir, progress=progress, safety=False)
+                                          branding_dir=self.branding_dir, progress=progress, safety=False,
+                                          prefer=prefer, skip=skip)
+            self._touch(report, now)
         except Exception as exc:
-            raise CombineFailed(mine, exc) from exc
+            raise MergeFailed(mine, exc) from exc
         return report, mine
+
+    def _touch(self, report, now):
+        '''Mark what came from mine as changed now.'''
+        stamp = now.strftime('%Y-%m-%d %H:%M:%S')
+        con = sqlite3.connect(self.db_path)
+        try:
+            for kind, table in (('ingredients', 'Ingredients'), ('recipes', 'Recipes')):
+                for name in report.added[kind] + report.replaced[kind]:
+                    con.execute(f'UPDATE {table} SET updated_at = ? WHERE Name = ?;', (stamp, name))
+            con.commit()
+        finally:
+            con.close()
 
     # --- editing -----------------------------------------------------------
 
