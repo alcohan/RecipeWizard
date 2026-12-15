@@ -1,10 +1,10 @@
-'''A recipe's Print view: what its printed page says, with a live
-preview, Print and Export PDF.
+'''A recipe's Print view: live previews of its printed pages, the
+Nutrition Sheet, the Recipe Spec and Flash Cards, each with Print and
+Export PDF.
 
 Settings kept with the recipe (as undoable edits; the editor pushes
-them): the main Nutrition Facts title, and which components get a
-panel of their own. "Portion tools" is for this preview and these
-buttons only.
+them) are the Nutrition Sheet's: the main Nutrition Facts title, and
+which components get a panel of their own.
 '''
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QPixmap
@@ -13,10 +13,15 @@ from PySide6.QtWidgets import (
 )
 
 import db
-from gui.printing.recipe_page import render_images
+from gui.printing import card_page, recipe_page, spec_page
+from gui.printing.print_dialog import CARDS, NUTRITION, SPEC, TITLES
 from gui.services import print_branding
 from gui.widgets.text_fit import literal
 from utilities import recipe_print
+
+# kind: (render_images, sheet width in inches)
+_PAGES = {NUTRITION: (recipe_page.render_images, 8.5), SPEC: (spec_page.render_images, 11.0),
+          CARDS: (card_page.render_images, 8.5)}
 
 _KALE = '#082c00'
 _ROMAINE = '#347200'
@@ -27,7 +32,6 @@ _FIELD_BORDER = '#7d8771'
 
 _CONTROLS_W = 280
 _PAGE_MAX_W = 720
-_LETTER_W_IN = 8.5
 
 _BUTTON = f'''
     QPushButton {{ height: 32px; padding: 0 12px; border: 1px solid {_FIELD_BORDER};
@@ -88,38 +92,40 @@ class RecipePrintView(QWidget):
         self.cards_box.setSpacing(4)
         controls.addLayout(self.cards_box)
 
-        controls.addSpacing(8)
-        controls.addWidget(_eyebrow('Show'))
-        self.portions_check = QCheckBox('Portion tools')
-        self.portions_check.setChecked(False)
-        self.portions_check.toggled.connect(lambda _on: self._render_later())
-        controls.addWidget(self.portions_check)
-
-        controls.addSpacing(12)
-        self.print_btn = QPushButton('Print…')
-        self.print_btn.setStyleSheet(_PRIMARY)
-        self.print_btn.clicked.connect(self._print)
-        self.pdf_btn = QPushButton('Export PDF…')
-        self.pdf_btn.setStyleSheet(_BUTTON)
-        self.pdf_btn.clicked.connect(self._export_pdf)
-        buttons = QHBoxLayout()
-        buttons.setSpacing(8)
-        buttons.addWidget(self.print_btn)
-        buttons.addWidget(self.pdf_btn)
-        buttons.addStretch()
-        controls.addLayout(buttons)
-
         left = QVBoxLayout()
         left.addWidget(card)
         left.addStretch()
 
-        self.pages_box = QVBoxLayout()
-        self.pages_box.setSpacing(16)
-        self.page_count = _note('')
+        # One section per printed page: heading, buttons, its pages.
         preview = QVBoxLayout()
         preview.setSpacing(8)
-        preview.addWidget(self.page_count)
-        preview.addLayout(self.pages_box)
+        self.sections = {}
+        self.print_btns, self.pdf_btns = {}, {}
+        for i, kind in enumerate(_PAGES):
+            if i:
+                preview.addSpacing(16)
+            heading = QLabel(TITLES[kind])
+            heading.setStyleSheet(f'color: {_KALE}; font-size: 15px; font-weight: 600;')
+            count = _note('')
+            print_btn = QPushButton('Print…')
+            print_btn.setStyleSheet(_PRIMARY)
+            print_btn.clicked.connect(lambda _c=False, k=kind: self._print(k))
+            pdf_btn = QPushButton('Export PDF…')
+            pdf_btn.setStyleSheet(_BUTTON)
+            pdf_btn.clicked.connect(lambda _c=False, k=kind: self._export_pdf(k))
+            head = QHBoxLayout()
+            head.setSpacing(8)
+            head.addWidget(heading)
+            head.addWidget(count)
+            head.addStretch()
+            head.addWidget(print_btn)
+            head.addWidget(pdf_btn)
+            pages = QVBoxLayout()
+            pages.setSpacing(16)
+            preview.addLayout(head)
+            preview.addLayout(pages)
+            self.sections[kind] = (count, pages)
+            self.print_btns[kind], self.pdf_btns[kind] = print_btn, pdf_btn
         preview.addStretch()
         self._preview_host = QWidget()
         self._preview_host.setLayout(preview)
@@ -190,13 +196,6 @@ class RecipePrintView(QWidget):
 
     # --- preview -------------------------------------------------------
 
-    def _page_data(self):
-        if self._data is None:
-            return None
-        if self.portions_check.isChecked():
-            return self._data
-        return recipe_print.without_portions(self._data)
-
     def _render_later(self):
         self._render_timer.start()
 
@@ -209,15 +208,22 @@ class RecipePrintView(QWidget):
         return max(240, min(_PAGE_MAX_W, self._preview_host.width() - 4))
 
     def _render(self):
-        data = self._page_data()
-        if data is None or not self.isVisible():
+        if self._data is None or not self.isVisible():
             return
         width = self._preview_width()
         self._last_width = width
+        branding = print_branding.current()
+        for kind, (render, sheet_w) in _PAGES.items():
+            count, box = self.sections[kind]
+            images = render([self._data], branding, dpi=width * self.devicePixelRatioF() / sheet_w)
+            self._show_pages(box, images)
+            n = len(images)
+            count.setText('1 page' if n == 1 else f'{n} pages')
+
+    def _show_pages(self, box, images):
         ratio = self.devicePixelRatioF()
-        images = render_images([data], print_branding.current(), dpi=width * ratio / _LETTER_W_IN)
-        while self.pages_box.count():
-            item = self.pages_box.takeAt(0)
+        while box.count():
+            item = box.takeAt(0)
             if item.widget():
                 item.widget().hide()
                 item.widget().deleteLater()
@@ -233,9 +239,7 @@ class RecipePrintView(QWidget):
             page.setMinimumWidth(1)
             page.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
             page.setStyleSheet(f'background: #ffffff; border: 1px solid {_BORDER};')
-            self.pages_box.addWidget(page, alignment=Qt.AlignLeft)
-        n = len(images)
-        self.page_count.setText('1 page' if n == 1 else f'{n} pages')
+            box.addWidget(page, alignment=Qt.AlignLeft)
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -243,10 +247,10 @@ class RecipePrintView(QWidget):
 
     # --- output --------------------------------------------------------
 
-    def _print(self):
+    def _print(self, kind):
         from gui.printing.print_dialog import print_recipes
-        print_recipes(self, [self.recipe_id], portions=self.portions_check.isChecked())
+        print_recipes(self, [self.recipe_id], kind)
 
-    def _export_pdf(self):
+    def _export_pdf(self, kind):
         from gui.printing.print_dialog import export_pdf
-        export_pdf(self, [self.recipe_id], portions=self.portions_check.isChecked())
+        export_pdf(self, [self.recipe_id], kind)

@@ -283,11 +283,10 @@ def test_print_settings_copy_and_clean_up(lib):
 
 
 
-def test_without_portions_drops_tools_and_scoop_key():
-    data = {'rows': [{'name': 'Kale', 'tool': object()}], 'tools_used': [object()]}
-    out = rp.without_portions(data)
-    assert out['rows'][0]['tool'] is None and out['tools_used'] == [] and out['portions'] is False
-    assert data['rows'][0]['tool'] is not None      # the original is untouched
+def test_packaging_text():
+    assert rp.packaging_text('Napkin', 1) == 'Napkin'
+    assert rp.packaging_text('Napkin', 2) == '2 × Napkin'
+    assert rp.packaging_text('Fork', None) == 'Fork'
 
 
 def test_label_rounding():
@@ -341,3 +340,65 @@ def test_a_long_page_shrinks_statements_before_spilling():
     # One that doesn't fit at any step runs on at the normal size.
     huge = page._fitted_layout(_long_page(words * 3, rows=14), 612.0, 792.0, '')
     assert len(huge.pages) > 1 and huge.statement_pt == page.FIT_STEPS[0][0]
+
+
+def _qt():
+    import os
+    os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+    from PySide6.QtWidgets import QApplication
+    return QApplication.instance() or QApplication([])
+
+
+def test_nutrition_sheet_has_no_portion_columns():
+    _app = _qt()
+    from gui.printing import recipe_page as page
+    layout = page.RecipePageLayout(_long_page('water, salt', rows=3), 612.0, 792.0)
+    assert [k for k, _h, _w in layout.columns] == ['n', 'name', 'allergens']
+
+
+def test_spec_fits_table_and_reference_separately():
+    _app = _qt()
+    from gui.printing import spec_page as spec
+    words = 'water, salt, sugar, vinegar, spices, garlic powder, onion powder, xanthan gum, ' * 3
+    # Many short rows, no statements: only the table tightens.
+    tall = spec.fitted_layout(_long_page('', rows=20))
+    assert tall.page_count == 1 and tall.row_pad < spec.ROW_STEPS[0] and tall.ref_pt == spec.REF_STEPS[0]
+    # Few rows, long statements: only the reference shrinks.
+    wordy = spec.fitted_layout(_long_page(words, rows=6))
+    assert wordy.page_count == 1 and wordy.row_pad == spec.ROW_STEPS[0] and wordy.ref_pt < spec.REF_STEPS[0]
+    # Too much for any step: it continues, numbered like the table.
+    huge = spec.fitted_layout(_long_page(words * 2, rows=30))
+    assert huge.page_count > 1 and huge.refs[0][0] == 1
+    assert sum(e - s for s, e, _x in huge.left_pages) == 30
+    assert sum(e - s for s, e in huge.right_pages) == 30
+
+
+def test_spec_renders_landscape(lib):
+    _app = _qt()
+    from gui.printing import spec_page as spec
+    rid, *_ = _salad_with_sides(lib)
+    data = db.recipe_print_data(rid)
+    assert 'packaging' in data
+    images = spec.render_images([data], {'accent': '#082c00'}, dpi=36)
+    assert len(images) == 1 and images[0].width() > images[0].height()
+
+
+def test_flash_cards_shrink_a_long_list_and_print_one_sheet_each(lib):
+    _app = _qt()
+    from gui.printing import card_page as cards
+    short = cards.CardLayout(_long_page('', rows=8))
+    assert short.font.pixelSize() == round(cards.LIST_STEPS[0] * 10) and short.split == 4
+    long = cards.CardLayout(_long_page('', rows=34))
+    assert long.font.pixelSize() < round(cards.LIST_STEPS[0] * 10)
+    rid, *_ = _salad_with_sides(lib)
+    data = db.recipe_print_data(rid)
+    images = cards.render_images([data, data], {'accent': '#082c00'}, dpi=36)
+    assert len(images) == 2 and images[0].height() > images[0].width()
+
+
+def test_every_print_kind_has_a_title_and_painter():
+    from gui.printing import print_dialog as pd
+    assert set(pd.TITLES) == {pd.NUTRITION, pd.SPEC, pd.CARDS}
+    for kind in pd.TITLES:
+        layout_for, paint = pd._layout_and_paint(kind)
+        assert callable(layout_for) and callable(paint)

@@ -120,12 +120,12 @@ def test_tray_change_while_hidden_shows_on_return(lib, menu, qapp):
 def test_print_shown_emits_what_is_shown(lib, menu, qapp):
     _m, tab = _tab()
     got = []
-    tab.printRequested.connect(lambda ids, portions: got.append((ids, portions)))
+    tab.printRequested.connect(lambda ids, kind: got.append((ids, kind)))
     tab.print_shown()
-    assert set(got[0][0]) == {menu['cobb'], menu['caesar'], menu['teriyaki']} and got[0][1] is False
+    assert set(got[0][0]) == {menu['cobb'], menu['caesar'], menu['teriyaki']} and got[0][1] == 'nutrition'
     tab.add_by_name('Cobb')
-    tab.print_shown(portions=True)
-    assert got[1] == ([menu['cobb']], True)
+    tab.print_shown('spec')
+    assert got[1] == ([menu['cobb']], 'spec')
     assert tab.print_btn.isEnabled()
     tab.set_filters({'formats': ['Bowl'], 'tags': []})
     assert tab.print_shown() == [] and len(got) == 2 and not tab.print_btn.isEnabled()

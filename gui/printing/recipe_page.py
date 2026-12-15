@@ -1,4 +1,4 @@
-'''Paint printable recipe pages with QPainter, onto a QPrinter (print,
+'''Paint the Nutrition Sheet: printable recipe pages with QPainter, onto a QPrinter (print,
 the system print dialog, PDF) or any paint device.
 
 One recipe is one page unless its ingredient list runs long, when the
@@ -6,8 +6,9 @@ table continues on more pages. Layout, top to bottom:
   brand bar     logo · header label + printed date · accent rule
   title block   name, format, tag and diet pills, yield / serving, the
                 allergen box; the wedge top-right
-  body          ingredients table; nutrition facts and the scoop key
-                beside it (first page only)
+  body          ingredients table (no amounts or portion tools: those
+                are on the Recipe Spec, gui/printing/spec_page.py);
+                nutrition facts beside it (first page only)
 A page that would spill over first tightens the rows and shrinks the
 ingredient statements (FIT_STEPS); it only runs onto a second page when
 even the smallest step doesn't fit.
@@ -46,7 +47,7 @@ BLACK = QColor('#000000')
 MARGIN_X = 43.0
 MARGIN_TOP = 34.0
 MARGIN_BOTTOM = 30.0
-SIDE_W = 150.0          # nutrition + scoop key column
+SIDE_W = 150.0          # nutrition column
 WEDGE = 112.0           # the wedge (no photo), centred over that column
 PHOTO_H = SIDE_W * 3 / 4   # a photo spans the column at 4:3
 GUTTER = 16.0
@@ -56,8 +57,6 @@ FAMILY = 'Segoe UI'
 _COLUMNS = (
     ('n', '#', 16.0),
     ('name', 'Ingredient', None),
-    ('amount', 'Amount', 56.0),
-    ('tool', 'Portion tool', 82.0),
     ('allergens', 'Allergens', 74.0),
 )
 _CELL_PAD = 4.0
@@ -183,8 +182,6 @@ F_PILL = _font(8.0, QFont.DemiBold)
 F_ALLERGENS = _font(11.5, QFont.Bold)
 F_HEAD = _font(7.0, QFont.DemiBold)
 F_NAME = _font(9.0, QFont.DemiBold)
-F_AMOUNT = _font(9.5, QFont.Bold)
-F_TOOL = _font(8.5, QFont.DemiBold)
 F_TOOL_PLAIN = _font(8.5)
 F_CELL_ALG = _font(7.5)
 F_FACILITY = _font(8.5, QFont.DemiBold)
@@ -218,9 +215,7 @@ class RecipePageLayout:
         self.page_w, self.page_h = page_w, page_h
         self.content_w = page_w - 2 * MARGIN_X
         self.table_w = self.content_w - SIDE_W - GUTTER
-        # Without portions (recipe_print.without_portions) the Amount and
-        # Portion tool columns go and the ingredient name takes their width.
-        self.columns = [c for c in _COLUMNS if data.get('portions', True) or c[0] not in ('amount', 'tool')]
+        self.columns = list(_COLUMNS)
         flex = self.table_w - sum(w for _k, _h, w in self.columns if w)
         self.widths = {k: (w if w else flex) for k, _h, w in self.columns}
         m = _Page()
@@ -237,8 +232,7 @@ class RecipePageLayout:
         alg_h = m.wrapped_height(F_CELL_ALG, row['allergens'], alg_w)
         if row.get('facility'):
             alg_h += m.wrapped_height(F_CELL_ALG, 'facility: ' + row['facility'], alg_w)
-        tool_h = m.line_height(F_TOOL) if row['tool'] else 0
-        return max(name_h, alg_h, tool_h, m.line_height(F_AMOUNT)) + 2 * self.row_pad
+        return max(name_h, alg_h, m.line_height(F_NAME)) + 2 * self.row_pad
 
     def _statement_height(self, m, row):
         '''Extra height under a row for its ingredient statement.'''
@@ -532,19 +526,6 @@ class RecipePagePainter:
             if used + 6 + g.text_width(F_SMALL, tag) <= name_w:
                 g.text(x + _CELL_PAD + used + 5, cy + 1.2, 60, 12, F_SMALL, MUTED, tag, mid)
         x += W['name']
-        if 'amount' in W:
-            g.text(x + _CELL_PAD, cy, W['amount'] - 2 * _CELL_PAD, 14, F_AMOUNT, INK, row['amount'], mid)
-            x += W['amount']
-        use = row['tool'] if 'tool' in W else None
-        if use:
-            tx = x + _CELL_PAD
-            if use.tool is not None and use.tool.sized:
-                g.dot(tx, cy + 2.0, 8.0, use.tool)
-                tx += 11.0
-                g.text(tx, cy, W['tool'] - (tx - x) - _CELL_PAD, 14, F_TOOL, INK, use.text, mid)
-            else:
-                g.text(tx, cy, W['tool'] - 2 * _CELL_PAD, 14, F_TOOL_PLAIN, MUTED, use.text, mid)
-        x += W.get('tool', 0.0)
         ay = cy + 0.8
         if row['allergens']:
             ay += g.wrapped(x + _CELL_PAD, ay, W['allergens'] - 2 * _CELL_PAD, F_CELL_ALG, DANGER, row['allergens'])
@@ -573,8 +554,6 @@ class RecipePagePainter:
         for card in d.get('cards') or []:
             items.append((self._nutrition, {'n': card['nutrition'], 'serving': card['serving'],
                                             'subtitle': card['name'], 'small': True}))
-        if d['tools_used']:
-            items.append((self._scoop_key, {}))
         return items
 
     def _plan_side(self):
@@ -647,22 +626,6 @@ class RecipePagePainter:
         cy += 6.0 + pad
         g.rounded(x, top, w, cy - top, 0, None, BLACK, 1.1)
         return cy
-
-    def _scoop_key(self, x, y, w):
-        g = self.g
-        tools = self.data['tools_used']
-        line = 13.0
-        h = 8.0 + g.line_height(F_SECTION) + 4.0 + line * len(tools) + 6.0
-        g.rounded(x, y, w, h, 6.0, _mix(self.accent, '#ffffff', 0.93), RULE, 0.8)
-        g.text(x + 8, y + 7, w - 16, 12, F_SECTION, self.accent, 'SCOOP KEY')
-        cy = y + 8.0 + g.line_height(F_SECTION) + 4.0
-        for tool in tools:
-            g.dot(x + 8, cy + 2.0, 8.0, tool)
-            g.text(x + 21, cy, w - 30, line, F_TOOL_PLAIN, INK, tool.name)
-            g.text(x + 8, cy, w - 16, line, F_TOOL_PLAIN, MUTED,
-                   f'{recipe_print.fraction_text(tool.size_floz)} fl oz', Qt.AlignRight | Qt.AlignTop)
-            cy += line
-        return y + h
 
     def _disclaimer(self):
         L = self.layout

@@ -2283,8 +2283,9 @@ def recipe_print_data(recipe_id):
      cards: [{key, name, serving, weight, nutrition} for each component
              with a panel of its own (utilities.recipe_print)],
      card_options: [{key, name, shown, default}] for the Print view,
-     tools_used: [Tool]}. Rows are in the user's order; packaging is
-    left out except a wrap's tortilla (utilities.recipe_print.prints_row).
+     tools_used: [Tool], packaging: ["2 × Napkin", …] (rows left out)}.
+    Rows are in the user's order; packaging is left out except a wrap's
+    tortilla (utilities.recipe_print.prints_row) and listed in packaging.
     A card key is (kind, child id).'''
     from utilities import recipe_print
     info = query('SELECT * FROM RecipesWithNutrition WHERE Id = ?;', (recipe_id,), one=True)
@@ -2350,9 +2351,10 @@ def recipe_print_data(recipe_id):
     tools = portion_tool_objects()
     tool_order = {t.id: n for n, t in enumerate(tools)}
     fmt_name = fmt['name'] if fmt else None
-    rows, used, cards, card_options = [], {}, [], []
+    rows, used, cards, card_options, packaging = [], {}, [], [], []
     for c in components:
         if not recipe_print.prints_row(c, fmt_name):
+            packaging.append(recipe_print.packaging_text(c['Name'], c['Quantity']))
             continue
         key = (c['Type'], c['ChildId'])
         if key not in {o['key'] for o in card_options}:
@@ -2407,6 +2409,7 @@ def recipe_print_data(recipe_id):
         'card_options': card_options,
         'rows': rows,
         'tools_used': sorted(used.values(), key=lambda t: tool_order.get(t.id, 0)),
+        'packaging': packaging,
     }
 
 
