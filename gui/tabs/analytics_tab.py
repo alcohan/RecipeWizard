@@ -56,7 +56,7 @@ def _scroll(widget):
 
 class AnalyticsTab(QWidget):
     recipeActivated = Signal(int)
-    printRequested = Signal(list, bool)     # recipe ids, with portions
+    printRequested = Signal(list, str)      # recipe ids, 'nutrition', 'spec' or 'cards'
     scenarioSetupRequested = Signal()
 
     def __init__(self, recipes_model, parent=None):
@@ -92,9 +92,11 @@ class AnalyticsTab(QWidget):
         self.print_btn.setStyleSheet(kit.button('').styleSheet().replace('QPushButton', 'QToolButton')
                                      + ' QToolButton { padding-right: 22px; }'
                                        ' QToolButton::menu-button { border: 0; width: 18px; }')
-        self.print_btn.clicked.connect(lambda: self.print_shown(portions=False))
+        self.print_btn.clicked.connect(lambda: self.print_shown())
         print_menu = QMenu(self.print_btn)
-        print_menu.addAction('Print with portions…', lambda: self.print_shown(portions=True))
+        print_menu.addAction('Print nutrition sheets…', lambda: self.print_shown())
+        print_menu.addAction('Print recipe specs…', lambda: self.print_shown('spec'))
+        print_menu.addAction('Print flash cards…', lambda: self.print_shown('cards'))
         self.print_btn.setMenu(print_menu)
         self.save_btn = kit.button('Save comparison', primary=True)
         self.save_btn.clicked.connect(lambda: self.save_comparison())
@@ -564,12 +566,12 @@ class AnalyticsTab(QWidget):
 
     # --- print -------------------------------------------------------
 
-    def print_shown(self, portions=False):
+    def print_shown(self, kind='nutrition'):
         '''Print the recipes the view shows (the tray, or every active
-        recipe, after the filters).'''
+        recipe, after the filters) as `kind` pages.'''
         ids = self.shown_ids()
         if ids:
-            self.printRequested.emit(ids, bool(portions))
+            self.printRequested.emit(ids, kind)
         return ids
 
     # --- export ------------------------------------------------------

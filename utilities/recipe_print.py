@@ -271,15 +271,12 @@ def prints_row(row, format_name):
     return (row.get('UnitCalories') or 0) > 0
 
 
-def without_portions(data):
-    '''A copy of db.recipe_print_data() for the page without portion
-    information: no Amount or Portion tool column and no scoop key.
-    Ingredients, allergens and nutrition stay.'''
-    out = dict(data)
-    out['rows'] = [dict(r, tool=None) for r in data['rows']]
-    out['tools_used'] = []
-    out['portions'] = False
-    return out
+def packaging_text(name, quantity):
+    '''"Napkin", or "2 × Napkin" for more than one.'''
+    qty = float(quantity or 0)
+    if qty <= 0 or abs(qty - 1) < 1e-6:
+        return name
+    return f'{fraction_text(qty)} × {name}'
 
 
 # --- nutrition label rounding ------------------------------------------------

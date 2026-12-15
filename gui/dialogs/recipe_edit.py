@@ -373,20 +373,10 @@ class RecipeEditWidget(QWidget):
         self.archive_btn.clicked.connect(self.toggle_archived)
         label_btn = QPushButton('Nutrition label')
         label_btn.clicked.connect(self._on_nutrition_label)
-        # Print (no portions), with the portions page on the arrow.
-        print_btn = QToolButton()
-        print_btn.setText('Print')
-        print_btn.setToolTip('Ctrl+P')
-        print_btn.setPopupMode(QToolButton.MenuButtonPopup)
-        print_btn.clicked.connect(lambda: self.print_recipe())
-        print_menu = QMenu(print_btn)
-        print_menu.addAction('Print with portions…', lambda: self.print_recipe(portions=True))
-        print_menu.addAction('Export PDF…', self._export_pdf)
-        print_menu.addAction('Print settings', lambda: self._set_view('print'))
-        print_btn.setMenu(print_menu)
-        print_btn.setStyleSheet(_SECONDARY_BTN.replace('QPushButton', 'QToolButton')
-                                + ' QToolButton { padding-right: 22px; }'
-                                  ' QToolButton::menu-button { border: 0; width: 18px; }')
+        # One button per printed page, Export PDF and settings on the arrow.
+        print_btns = [self._print_button('Print nutrition', 'nutrition', 'Nutrition Sheet · Ctrl+P'),
+                      self._print_button('Print spec', 'spec', 'Recipe Spec · Ctrl+Shift+P'),
+                      self._print_button('Print cards', 'cards', 'Flash Cards: Avery 5388, 3 per sheet')]
         for btn in (self.archive_btn, label_btn):
             btn.setStyleSheet(_SECONDARY_BTN)
             btn.setAutoDefault(False)
@@ -404,7 +394,8 @@ class RecipeEditWidget(QWidget):
         row.addStretch()
         row.addWidget(self.archive_btn)
         row.addWidget(label_btn)
-        row.addWidget(print_btn)
+        for btn in print_btns:
+            row.addWidget(btn)
         row.addWidget(self.save_btn)
         return bar
 
@@ -1161,13 +1152,28 @@ class RecipeEditWidget(QWidget):
             return
         self.undo_stack.push(ReorderComponentsCommand(self.recipe_id, before, after))
 
-    def print_recipe(self, portions=False):
-        from gui.printing.print_dialog import print_recipes
-        print_recipes(self, [self.recipe_id], portions=portions)
+    def _print_button(self, text, kind, tip):
+        btn = QToolButton()
+        btn.setText(text)
+        btn.setToolTip(tip)
+        btn.setPopupMode(QToolButton.MenuButtonPopup)
+        btn.clicked.connect(lambda: self.print_recipe(kind))
+        menu = QMenu(btn)
+        menu.addAction('Export PDF…', lambda: self._export_pdf(kind))
+        menu.addAction('Print settings', lambda: self._set_view('print'))
+        btn.setMenu(menu)
+        btn.setStyleSheet(_SECONDARY_BTN.replace('QPushButton', 'QToolButton')
+                          + ' QToolButton { padding-right: 22px; }'
+                            ' QToolButton::menu-button { border: 0; width: 18px; }')
+        return btn
 
-    def _export_pdf(self):
+    def print_recipe(self, kind='nutrition'):
+        from gui.printing.print_dialog import print_recipes
+        print_recipes(self, [self.recipe_id], kind)
+
+    def _export_pdf(self, kind='nutrition'):
         from gui.printing.print_dialog import export_pdf
-        export_pdf(self, [self.recipe_id])
+        export_pdf(self, [self.recipe_id], kind)
 
     def _on_nutrition_label(self):
         NutritionLabelDialog(self.recipe_id, parent=self).exec()
